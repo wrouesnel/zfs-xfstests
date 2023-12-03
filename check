@@ -95,7 +95,7 @@ General options:
     --extra-space <size>    require minimum free space on scratch device
     --fs <type>             test the given FSTYP; valid types include:
                               nfs, afs, glusterfs, cifs, 9p, fuse, virtiofs,
-                              overlay, pvfs2, tmpfs, ubifs
+                              overlay, pvfs2, tmpfs, ubifs, zfs
     --large-fs              optimise scratch device for large filesystems
     --udiff                 show unified diff (default)
 
