@@ -287,9 +287,27 @@ _zfs_dmerror_cleanup()
 	$DMSETUP_PROG resume $DMERROR_NAME >/dev/null 2>&1
 	$ZPOOL_PROG clear $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
 	_unmount $SCRATCH_MNT >/dev/null 2>&1
-	_zfs_destroy_scratch_pool >/dev/null 2>&1
+	# Export, don't destroy: many tests mount the scratch filesystem
+	# again after _dmerror_cleanup to check what survived.  The linear
+	# table mapped all of $SCRATCH_DEV at offset 0, so the pool imports
+	# from $SCRATCH_DEV itself (_zfs_scratch_import).
+	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG export -f $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
+	fi
 	_dmsetup_remove $DMERROR_NAME
 	unset DMERROR_DEV DMLINEAR_TABLE DMERROR_TABLE
+}
+
+# Import an exported scratch pool from $SCRATCH_DEV before mounting it, for
+# helpers that export it from under a device of their own and remove that
+# device (dm-error cleanup).
+_zfs_scratch_import()
+{
+	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 && return 0
+	[ -n "$NON_FLAKEY_DEV" ] && return 0
+	[ -b "$SCRATCH_DEV" ] || return 0
+	$ZPOOL_PROG import -N -d $SCRATCH_DEV $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
+	return 0
 }
 
 _require_zfs_scratch_dev()
