@@ -27,6 +27,11 @@ _zfs_destroy_scratch_pool()
 	fi
 	_zfs_godown_remove
 	_zfs_godown_remove_stale
+	# A pool a crashed test never destroyed leaves its labels on the log
+	# device, and importing by name then finds two pools.
+	if [ -n "$(_zfs_scratch_log_vdev)" ] && [ -b "$SCRATCH_LOGDEV" ]; then
+		$ZPOOL_PROG labelclear -f $SCRATCH_LOGDEV >/dev/null 2>&1
+	fi
 	if [ -n "$SCRATCH_DEV" ] && [ -b "$SCRATCH_DEV" ]; then
 		losetup -j $SCRATCH_DEV | awk -F: '{print $1}' | \
 			xargs -r -n1 losetup -d
@@ -87,6 +92,48 @@ _zfs_set_default_recordsize()
 	$ZFS_PROG set recordsize=64K $SCRATCH_ZPOOL_NAME
 }
 
+# A separate intent log device (SLOG) for the scratch pool.
+#
+# ZFS's counterpart of an external journal is a log vdev: with
+# USE_EXTERNAL=yes and SCRATCH_LOGDEV set, every scratch pool is created
+# with "log $SCRATCH_LOGDEV", so synchronous writes (fsync, O_SYNC,
+# sync=always) commit their ZIL blocks to that device rather than the main
+# vdevs, and ZIL replay after a crash reads them back from it.  Power-cut
+# and error helpers wrap the log device as well as $SCRATCH_DEV, as they
+# do an XFS or ext4 external log, so a crash loses both together.
+# Pools on a dm-log-writes or dm-thin device (_zfs_dev_mkfs) get no log:
+# log-writes records the writes to one device, and replaying them could
+# not put a separate log device back in step.
+#
+# SCRATCH_LOGDEV has to be a partition (or a dm or loop device), not a
+# whole disk: on a whole disk zpool create writes a partition table and
+# puts the vdev in partition 1, and the dm devices that tests stack over
+# $SCRATCH_LOGDEV then see no label at all.
+_zfs_scratch_log_vdev()
+{
+	[ "$USE_EXTERNAL" = yes ] && [ -n "$SCRATCH_LOGDEV" ] && \
+		echo "log $SCRATCH_LOGDEV"
+}
+
+_zfs_check_scratch_logdev()
+{
+	[ "$USE_EXTERNAL" = yes ] && [ -b "$SCRATCH_LOGDEV" ] || return 0
+	local b=$(basename $(readlink -f $SCRATCH_LOGDEV))
+	if [ -e /sys/class/block/$b/device ] && [ ! -e /sys/class/block/$b/partition ]; then
+		echo "SCRATCH_LOGDEV=$SCRATCH_LOGDEV is a whole disk; zfs needs a partition" >&2
+		exit 1
+	fi
+}
+_zfs_check_scratch_logdev
+
+# Search directories for importing the scratch pool from its own devices.
+_zfs_scratch_import_dirs()
+{
+	echo -n "-d $SCRATCH_DEV"
+	[ -n "$(_zfs_scratch_log_vdev)" ] && echo -n " -d $SCRATCH_LOGDEV"
+	echo
+}
+
 # Create a fresh scratch zpool/dataset on $SCRATCH_DEV.
 #
 # ZFS_SCRATCH_VDEV may instead carry a complete `zpool create` vdev spec
@@ -98,10 +145,13 @@ _zfs_set_default_recordsize()
 _zfs_scratch_mkfs()
 {
 	_zfs_destroy_scratch_pool
-	local vdev=${ZFS_SCRATCH_VDEV:-$SCRATCH_DEV}
-	[ "$ZFS_GODOWN" = 1 ] && vdev=$(_zfs_godown_setup)
+	local vdev=${ZFS_SCRATCH_VDEV:-$SCRATCH_DEV} log=$(_zfs_scratch_log_vdev)
+	if [ "$ZFS_GODOWN" = 1 ]; then
+		vdev=$(_zfs_godown_setup)
+		[ -n "$log" ] && log="log $(_zfs_godown_log_dev)"
+	fi
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS $* $MKFS_OPTIONS \
-		$SCRATCH_ZPOOL_NAME $vdev && \
+		$SCRATCH_ZPOOL_NAME $vdev $log && \
 		_zfs_set_default_recordsize
 }
 
@@ -110,7 +160,7 @@ _zfs_scratch_pool_mkfs()
 {
 	_zfs_require_scratch_zpool_name
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS $* $MKFS_OPTIONS \
-		$SCRATCH_ZPOOL_NAME $SCRATCH_DEV_POOL && \
+		$SCRATCH_ZPOOL_NAME $SCRATCH_DEV_POOL $(_zfs_scratch_log_vdev) && \
 		_zfs_set_default_recordsize
 }
 
@@ -122,12 +172,15 @@ _zfs_scratch_mkfs_sized()
 	local fssize=$1
 	shift
 	_zfs_destroy_scratch_pool
-	local loop
+	local loop log=$(_zfs_scratch_log_vdev)
 	loop=$(losetup --find --show --sizelimit=$fssize $SCRATCH_DEV) || \
 		_fail "losetup --sizelimit=$fssize $SCRATCH_DEV failed"
-	[ "$ZFS_GODOWN" = 1 ] && loop=$(_zfs_godown_setup $loop)
+	if [ "$ZFS_GODOWN" = 1 ]; then
+		loop=$(_zfs_godown_setup $loop)
+		[ -n "$log" ] && log="log $(_zfs_godown_log_dev)"
+	fi
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS \
-		$MKFS_OPTIONS $* $SCRATCH_ZPOOL_NAME $loop && \
+		$MKFS_OPTIONS $* $SCRATCH_ZPOOL_NAME $loop $log && \
 		_zfs_set_default_recordsize
 }
 
@@ -205,7 +258,7 @@ _zfs_flakey_init()
 	# instead of suspending the pool, matching the dm-error setup.
 	$ZPOOL_PROG create -f -o failmode=continue \
 		$ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS \
-		$SCRATCH_ZPOOL_NAME $(_zfs_flakey_dev) || \
+		$SCRATCH_ZPOOL_NAME $(_zfs_flakey_dev) $(_zfs_scratch_log_vdev) || \
 		_fatal "failed to create zpool on dm-flakey device"
 	_zfs_set_default_recordsize
 
@@ -253,15 +306,27 @@ _zfs_flakey_cleanup()
 _zfs_dmerror_init()
 {
 	_dmerror_setup "$@"
+	# no_log keeps an external log working while the data device fails.
+	# An XFS or ext4 log holds metadata, so fsync still has to reach the
+	# data device and reports its error.  A ZFS log device holds the file
+	# data itself: fsync is done once the ZIL write reaches it, so a test
+	# that fails only the data device would see fsync succeed.  Fail the
+	# log device with the data device.
+	[ -n "$NON_ERROR_LOGDEV" ] && _dmerror_setup_vars $NON_ERROR_LOGDEV LOG
 
 	_zfs_destroy_scratch_pool
 	_dmsetup_remove $DMERROR_NAME
 	_dmsetup_create $DMERROR_NAME --table "$DMLINEAR_TABLE" || \
 		_fatal "failed to create dm linear device"
+	if [ -n "$NON_ERROR_LOGDEV" ]; then
+		_dmsetup_remove $DMERROR_LOGNAME
+		_dmsetup_create $DMERROR_LOGNAME --table "$DMLINEAR_LOGTABLE" || \
+			_fatal "failed to create dm linear log device"
+	fi
 
 	$ZPOOL_PROG create -f -o failmode=continue \
 		$ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS \
-		$SCRATCH_ZPOOL_NAME $DMERROR_DEV || \
+		$SCRATCH_ZPOOL_NAME $DMERROR_DEV $(_zfs_scratch_log_vdev) || \
 		_fatal "failed to create zpool on dm-error device"
 	_zfs_set_default_recordsize
 
@@ -291,6 +356,13 @@ _zfs_dmerror_cleanup()
 	$DMSETUP_PROG load $DMERROR_NAME --table "$DMLINEAR_TABLE" \
 		>/dev/null 2>&1
 	$DMSETUP_PROG resume $DMERROR_NAME >/dev/null 2>&1
+	if [ -n "$NON_ERROR_LOGDEV" ]; then
+		$DMSETUP_PROG suspend --noflush --nolockfs $DMERROR_LOGNAME \
+			>/dev/null 2>&1
+		$DMSETUP_PROG load $DMERROR_LOGNAME --table "$DMLINEAR_LOGTABLE" \
+			>/dev/null 2>&1
+		$DMSETUP_PROG resume $DMERROR_LOGNAME >/dev/null 2>&1
+	fi
 	$ZPOOL_PROG clear $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
 	_unmount $SCRATCH_MNT >/dev/null 2>&1
 	# Export, don't destroy: many tests mount the scratch filesystem
@@ -301,6 +373,11 @@ _zfs_dmerror_cleanup()
 		$ZPOOL_PROG export -f $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
 	fi
 	_dmsetup_remove $DMERROR_NAME
+	if [ -n "$NON_ERROR_LOGDEV" ]; then
+		_dmsetup_remove $DMERROR_LOGNAME
+		SCRATCH_LOGDEV="$NON_ERROR_LOGDEV"
+		unset NON_ERROR_LOGDEV
+	fi
 	unset DMERROR_DEV DMLINEAR_TABLE DMERROR_TABLE
 }
 
@@ -312,7 +389,7 @@ _zfs_scratch_import()
 	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 && return 0
 	[ -n "$NON_FLAKEY_DEV" ] && return 0
 	[ -b "$SCRATCH_DEV" ] || return 0
-	$ZPOOL_PROG import -N -d $SCRATCH_DEV $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
+	$ZPOOL_PROG import -N $(_zfs_scratch_import_dirs) $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
 	return 0
 }
 
@@ -379,11 +456,28 @@ _zfs_require_names_are_bytes()
 #
 # Unlike a real shutdown, I/O after _scratch_shutdown still succeeds (in
 # memory) until the unmount; tests that expect EIO afterwards fail.
+#
+# With a separate log device (_zfs_scratch_log_vdev) a second device,
+# $ZFS_GODOWN_LOGNAME, sits over $SCRATCH_LOGDEV and drops its writes at
+# the same moment.
 ZFS_GODOWN_NAME="zfs-godown.$seq"
+ZFS_GODOWN_LOGNAME="zfs-godown-log.$seq"
 
 _zfs_godown_dev()
 {
 	echo "/dev/mapper/$ZFS_GODOWN_NAME"
+}
+
+_zfs_godown_log_dev()
+{
+	echo "/dev/mapper/$ZFS_GODOWN_LOGNAME"
+}
+
+_zfs_godown_names()
+{
+	echo $ZFS_GODOWN_NAME
+	$DMSETUP_PROG info $ZFS_GODOWN_LOGNAME >/dev/null 2>&1 && \
+		echo $ZFS_GODOWN_LOGNAME
 }
 
 _zfs_godown_marker()
@@ -391,10 +485,10 @@ _zfs_godown_marker()
 	echo "/tmp/zfs-godown.$seq.down"
 }
 
+# _zfs_godown_table up|drop LOWER [SECTORS]
 _zfs_godown_table()
 {
-	local lower=${ZFS_GODOWN_LOWER:-$SCRATCH_DEV}
-	local size=$(blockdev --getsz $lower)
+	local lower=$2 size=${3:-$(blockdev --getsz $2)}
 	if [ "$1" = drop ]; then
 		echo "0 $size flakey $lower 0 0 180 1 drop_writes"
 	else
@@ -402,24 +496,42 @@ _zfs_godown_table()
 	fi
 }
 
-# Create the passthrough device (the pool must already be gone) and print
-# its path for zpool create.
-# Put the shutdown device over $1 (default $SCRATCH_DEV) and print its path.
+# Put the shutdown device over $1 (default $SCRATCH_DEV), and the log
+# one over $SCRATCH_LOGDEV if the pool gets a log, and print the path of
+# the first for zpool create.  Usually run in $(...), so it keeps nothing
+# in shell variables: the tables say what each device sits on.
 _zfs_godown_setup()
 {
-	export ZFS_GODOWN_LOWER=${1:-$SCRATCH_DEV}
-	_dmsetup_create $ZFS_GODOWN_NAME --table "$(_zfs_godown_table up)" || \
+	local lower=${1:-$SCRATCH_DEV}
+	_dmsetup_create $ZFS_GODOWN_NAME --table "$(_zfs_godown_table up $lower)" || \
 		_fatal "failed to create $ZFS_GODOWN_NAME"
+	if [ -n "$(_zfs_scratch_log_vdev)" ]; then
+		_dmsetup_create $ZFS_GODOWN_LOGNAME \
+			--table "$(_zfs_godown_table up $SCRATCH_LOGDEV)" || \
+			_fatal "failed to create $ZFS_GODOWN_LOGNAME"
+	fi
 	rm -f $(_zfs_godown_marker)
 	_zfs_godown_dev
 }
 
+# Load the up or drop table on every shutdown device.  All of them are
+# suspended before any is switched, so no write reaches one device after
+# the other has started dropping them.
 _zfs_godown_load()
 {
-	$DMSETUP_PROG suspend --nolockfs --noflush $ZFS_GODOWN_NAME && \
-	$DMSETUP_PROG load $ZFS_GODOWN_NAME --table "$(_zfs_godown_table $1)" && \
-	$DMSETUP_PROG resume $ZFS_GODOWN_NAME || \
-		_fail "failed to load the $1 table on $ZFS_GODOWN_NAME"
+	local n t names=$(_zfs_godown_names)
+	for n in $names; do
+		$DMSETUP_PROG suspend --nolockfs --noflush $n || \
+			_fail "failed to suspend $n"
+	done
+	for n in $names; do
+		t=($($DMSETUP_PROG table $n))
+		$DMSETUP_PROG load $n --table "$(_zfs_godown_table $1 ${t[3]} ${t[1]})" || \
+			_fail "failed to load the $1 table on $n"
+	done
+	for n in $names; do
+		$DMSETUP_PROG resume $n || _fail "failed to resume $n"
+	done
 }
 
 # Remove a leftover passthrough device; it holds $SCRATCH_DEV open.
@@ -429,10 +541,12 @@ _zfs_godown_remove()
 	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME > /dev/null 2>&1; then
 		$ZPOOL_PROG destroy -f $SCRATCH_ZPOOL_NAME
 	fi
-	$DMSETUP_PROG resume $ZFS_GODOWN_NAME >/dev/null 2>&1
-	_dmsetup_remove $ZFS_GODOWN_NAME
+	local n
+	for n in $ZFS_GODOWN_NAME $ZFS_GODOWN_LOGNAME; do
+		$DMSETUP_PROG resume $n >/dev/null 2>&1
+		_dmsetup_remove $n >/dev/null 2>&1
+	done
 	rm -f $(_zfs_godown_marker)
-	unset ZFS_GODOWN_LOWER
 }
 
 _zfs_require_scratch_shutdown()
@@ -447,8 +561,9 @@ _zfs_require_scratch_shutdown()
 _zfs_godown_remove_stale()
 {
 	local d
-	for d in $($DMSETUP_PROG ls 2>/dev/null | awk '/^zfs-godown\./ {print $1}'); do
+	for d in $($DMSETUP_PROG ls 2>/dev/null | awk '/^zfs-godown(-log)?\./ {print $1}'); do
 		[ "$d" = "$ZFS_GODOWN_NAME" ] && continue
+		[ "$d" = "$ZFS_GODOWN_LOGNAME" ] && continue
 		$DMSETUP_PROG resume $d >/dev/null 2>&1
 		_dmsetup_remove $d >/dev/null 2>&1
 	done
@@ -460,10 +575,13 @@ _zfs_godown_remove_stale()
 # there.  A pool made later by _scratch_mkfs gets the device anyway.
 _zfs_godown_adopt()
 {
-	local mounted= lower
+	local mounted= lower guid
 	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 || return 0
 	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 && return 0
 	[ -n "$ZFS_SCRATCH_VDEV" ] && return 0
+	# Import it back by GUID: stale labels of an older pool of the same
+	# name may sit on the devices too.
+	guid=$($ZPOOL_PROG get -H -o value guid $SCRATCH_ZPOOL_NAME)
 	grep -q " $SCRATCH_MNT zfs " /proc/mounts && mounted=1
 	[ -n "$mounted" ] && _unmount $SCRATCH_MNT
 	$ZPOOL_PROG export $SCRATCH_ZPOOL_NAME || \
@@ -473,7 +591,9 @@ _zfs_godown_adopt()
 	lower=$(losetup -j $SCRATCH_DEV 2>/dev/null | cut -d: -f1 | head -1)
 	lower=${lower:-$SCRATCH_DEV}
 	_zfs_godown_setup $lower > /dev/null
-	$ZPOOL_PROG import -d $(_zfs_godown_dev) -N $SCRATCH_ZPOOL_NAME || \
+	local dirs="-d $(_zfs_godown_dev)"
+	[ -n "$(_zfs_scratch_log_vdev)" ] && dirs="$dirs -d $(_zfs_godown_log_dev)"
+	$ZPOOL_PROG import $dirs -N $guid || \
 		_fail "cannot import the scratch pool from $ZFS_GODOWN_NAME"
 	[ -n "$mounted" ] && _scratch_mount
 	return 0

@@ -37,10 +37,6 @@ _init_flakey()
 	_dmsetup_create $FLAKEY_NAME --table "$FLAKEY_TABLE" || \
 		_fatal "failed to create flakey device"
 
-	# On ZFS the pool must be built on the flakey device rather than
-	# the topology's real disks (see _zfs_flakey_init).
-	[ "$FSTYP" = "zfs" ] && _zfs_flakey_init
-
 	# Realtime device
 	if [ -n "$SCRATCH_RTDEV" ]; then
 		if [ -z "$NON_FLAKEY_RTDEV" ]; then
@@ -78,6 +74,11 @@ _init_flakey()
 		_dmsetup_create $FLAKEY_LOGNAME --table "$FLAKEY_LOGTABLE" || \
 			_fatal "failed to create flakey log device"
 	fi
+
+	# On ZFS the pool must be built on the flakey devices rather than
+	# the topology's real disks (see _zfs_flakey_init), the log device
+	# included.
+	[ "$FSTYP" = "zfs" ] && _zfs_flakey_init
 }
 
 _cleanup_flakey()
