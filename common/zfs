@@ -7,6 +7,7 @@
 # them in /sbin, e.g. NixOS). Fall back to the canonical /sbin location.
 ZPOOL_PROG=$(command -v zpool 2>/dev/null || echo /sbin/zpool)
 ZFS_PROG=$(command -v zfs 2>/dev/null || echo /sbin/zfs)
+ZDB_PROG=$(command -v zdb 2>/dev/null || echo /sbin/zdb)
 
 _zfs_require_scratch_zpool_name()
 {
@@ -449,4 +450,82 @@ _zfs_godown_import()
 	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 && return 0
 	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 || return 0
 	$ZPOOL_PROG import -d /dev/mapper -N $SCRATCH_ZPOOL_NAME
+}
+
+# Offline consistency check.
+#
+# ZFS has no fsck, but zdb can do the part of one that matters here: with
+# the pool exported, "zdb -b" traverses every block pointer and compares
+# the space they use with the space maps, reporting leaked or doubly
+# allocated space, and fails on unreadable metadata.  Without it a test
+# can leave a damaged pool behind and still pass.
+#
+# ZFS_CHECK=none turns it off; ZFS_ZDB_OPTS adds options (e.g. -c to
+# checksum metadata blocks, -cc for all blocks).  The scratch pool is
+# checked after every test that uses it.  The test pool holds TEST_DIR,
+# which grows over a run, so it's checked only with ZFS_CHECK_TEST=1.
+_zfs_check_pool()
+{
+	local pool=$1 ds=$2 mnt=$3
+	local mounted= dirs= pdirs= d rc ok=1
+
+	[ "${ZFS_CHECK:-zdb}" = none ] && return 0
+	$ZPOOL_PROG list -H $pool >/dev/null 2>&1 || return 0
+
+	for d in $($ZPOOL_PROG status -P $pool | \
+		   $AWK_PROG '$1 ~ /^\// { print $1 }' | xargs -r -n1 dirname | sort -u); do
+		dirs="$dirs -d $d"
+		pdirs="$pdirs -p $d"
+	done
+
+	if grep -q " $mnt zfs " /proc/mounts; then
+		mounted=1
+		if ! _unmount $mnt >/dev/null 2>&1; then
+			echo "_check_zfs: $mnt busy, $pool not checked" >> $seqres.full
+			return 0
+		fi
+	fi
+	# a shutdown the test never unmounted after
+	[ "$pool" = "$SCRATCH_ZPOOL_NAME" ] && type _zfs_godown_unmounted >/dev/null 2>&1 && \
+		_zfs_godown_unmounted
+
+	if ! $ZPOOL_PROG export $pool >> $seqres.full 2>&1; then
+		_log_err "_check_zfs: cannot export $pool"
+		ok=0
+	else
+		$ZDB_PROG -e $pdirs -b $ZFS_ZDB_OPTS $pool > $tmp.zdb 2>&1
+		rc=$?
+		if [ $rc -ne 0 ]; then
+			_log_err "_check_zfs: pool $pool is inconsistent (zdb exit $rc)"
+			echo "*** zdb output ***"	>> $seqres.full
+			cat $tmp.zdb			>> $seqres.full
+			echo "*** end zdb output"	>> $seqres.full
+			ok=0
+		fi
+		rm -f $tmp.zdb
+		if ! $ZPOOL_PROG import $dirs -N $pool >> $seqres.full 2>&1; then
+			_log_err "_check_zfs: cannot re-import $pool"
+			ok=0
+		elif [ -n "$mounted" ]; then
+			_mount -t zfs $MOUNT_OPTIONS $ds $mnt || ok=0
+		fi
+	fi
+
+	if [ $ok -eq 0 ]; then
+		status=1
+		[ "$iam" != "check" ] && _exit 1
+		return 1
+	fi
+	return 0
+}
+
+_check_zfs_scratch_fs()
+{
+	_zfs_check_pool $SCRATCH_ZPOOL_NAME $SCRATCH_ZPOOL_NAME $SCRATCH_MNT
+}
+
+_check_zfs_test_fs()
+{
+	[ "$ZFS_CHECK_TEST" = 1 ] || return 0
+	_zfs_check_pool ${TEST_DEV%%/*} $TEST_DEV $TEST_DIR
 }

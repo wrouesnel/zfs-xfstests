@@ -3899,7 +3899,7 @@ _check_test_fs()
         _check_f2fs_filesystem $TEST_DEV
         ;;
     zfs)
-	# all zfs checking is done online
+	_check_zfs_test_fs
 	;;
     *)
 	_check_generic_filesystem $TEST_DEV
@@ -3961,7 +3961,7 @@ _check_dev_fs()
         _check_f2fs_filesystem $device
         ;;
     zfs)
-	# all zfs checking is done online
+	_check_zfs_scratch_fs
 	;;
     *)
 	_check_generic_filesystem $device
