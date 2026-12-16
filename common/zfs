@@ -486,6 +486,12 @@ _zfs_dev_mkfs()
 	local dev=$1
 	shift
 	_zfs_destroy_scratch_pool
+	# Discard the whole device first, as mkfs.xfs and mkfs.ext4 do.
+	# Through dm-log-writes the discard is logged, and replaying the
+	# log from its start then wipes the target: without it, uberblocks
+	# and log blocks written by an earlier import of a replayed image
+	# outlive the next replay, and the pool imports from them.
+	$BLKDISCARD_PROG $dev > /dev/null 2>&1
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS "$@" $MKFS_OPTIONS \
 		$SCRATCH_ZPOOL_NAME $dev && _zfs_set_default_recordsize
 }
