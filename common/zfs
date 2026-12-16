@@ -24,6 +24,7 @@ _zfs_destroy_scratch_pool()
 	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME > /dev/null 2>&1; then
 		$ZPOOL_PROG destroy -f $SCRATCH_ZPOOL_NAME
 	fi
+	_zfs_godown_remove
 	if [ -n "$SCRATCH_DEV" ] && [ -b "$SCRATCH_DEV" ]; then
 		losetup -j $SCRATCH_DEV | awk -F: '{print $1}' | \
 			xargs -r -n1 losetup -d
@@ -95,8 +96,10 @@ _zfs_set_default_recordsize()
 _zfs_scratch_mkfs()
 {
 	_zfs_destroy_scratch_pool
+	local vdev=${ZFS_SCRATCH_VDEV:-$SCRATCH_DEV}
+	[ "$ZFS_GODOWN" = 1 ] && vdev=$(_zfs_godown_setup)
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS $* $MKFS_OPTIONS \
-		$SCRATCH_ZPOOL_NAME ${ZFS_SCRATCH_VDEV:-$SCRATCH_DEV} && \
+		$SCRATCH_ZPOOL_NAME $vdev && \
 		_zfs_set_default_recordsize
 }
 
@@ -324,4 +327,115 @@ _require_zfs_no_compress()
 	if [ "$c" != "off" ]; then
 		_notrun "TEST_DEV compression is '$c'; need 'off' for this test"
 	fi
+}
+
+# Shutdown emulation.
+#
+# ZFS has no FS_IOC_GOINGDOWN, so src/godown can't stop it.  Emulate a
+# shutdown as a power cut instead: tests that _require_scratch_shutdown get
+# their scratch pool built on a dm-flakey device over $SCRATCH_DEV (all
+# I/O passing through).  _scratch_shutdown switches the table to
+# drop_writes, so from then on nothing reaches the disk.  The next unmount
+# exports the pool (its final txg and label writes are dropped too, which
+# discards the ARC), puts the passthrough table back, and the next mount
+# imports the pool from what really reached the disk, replaying the ZIL.
+#
+# With -f (godown's "flush log") the ZIL is committed first with syncfs,
+# so every operation that completed before the shutdown survives, as for
+# a filesystem that flushes its log.  Without it only what was already
+# fsynced survives.
+#
+# Unlike a real shutdown, I/O after _scratch_shutdown still succeeds (in
+# memory) until the unmount; tests that expect EIO afterwards fail.
+ZFS_GODOWN_NAME="zfs-godown.$seq"
+
+_zfs_godown_dev()
+{
+	echo "/dev/mapper/$ZFS_GODOWN_NAME"
+}
+
+_zfs_godown_marker()
+{
+	echo "/tmp/zfs-godown.$seq.down"
+}
+
+_zfs_godown_table()
+{
+	local size=$(blockdev --getsz $SCRATCH_DEV)
+	if [ "$1" = drop ]; then
+		echo "0 $size flakey $SCRATCH_DEV 0 0 180 1 drop_writes"
+	else
+		echo "0 $size flakey $SCRATCH_DEV 0 180 0"
+	fi
+}
+
+# Create the passthrough device (the pool must already be gone) and print
+# its path for zpool create.
+_zfs_godown_setup()
+{
+	_dmsetup_create $ZFS_GODOWN_NAME --table "$(_zfs_godown_table up)" || \
+		_fatal "failed to create $ZFS_GODOWN_NAME"
+	rm -f $(_zfs_godown_marker)
+	_zfs_godown_dev
+}
+
+_zfs_godown_load()
+{
+	$DMSETUP_PROG suspend --nolockfs --noflush $ZFS_GODOWN_NAME && \
+	$DMSETUP_PROG load $ZFS_GODOWN_NAME --table "$(_zfs_godown_table $1)" && \
+	$DMSETUP_PROG resume $ZFS_GODOWN_NAME || \
+		_fail "failed to load the $1 table on $ZFS_GODOWN_NAME"
+}
+
+# Remove a leftover passthrough device; it holds $SCRATCH_DEV open.
+_zfs_godown_remove()
+{
+	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 || return 0
+	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME > /dev/null 2>&1; then
+		$ZPOOL_PROG destroy -f $SCRATCH_ZPOOL_NAME
+	fi
+	$DMSETUP_PROG resume $ZFS_GODOWN_NAME >/dev/null 2>&1
+	_dmsetup_remove $ZFS_GODOWN_NAME
+	rm -f $(_zfs_godown_marker)
+}
+
+_zfs_require_scratch_shutdown()
+{
+	_require_dm_target flakey
+	export ZFS_GODOWN=1
+}
+
+_zfs_scratch_shutdown()
+{
+	[ "$ZFS_GODOWN" = 1 ] || \
+		_fail "_scratch_shutdown: call _require_scratch_shutdown first in test"
+	local flush=
+	while [ $# -gt 0 ]; do
+		case $1 in
+		-f) flush=1 ;;
+		-v) echo "Shutting down filesystem $SCRATCH_MNT (zfs emulation)" ;;
+		esac
+		shift
+	done
+	[ -n "$flush" ] && $XFS_IO_PROG -c syncfs $SCRATCH_MNT
+	_zfs_godown_load drop
+	touch $(_zfs_godown_marker)
+}
+
+# Called after the dataset is unmounted: finish a pending shutdown.
+_zfs_godown_unmounted()
+{
+	[ -e "$(_zfs_godown_marker)" ] || return 0
+	$ZPOOL_PROG export -f $SCRATCH_ZPOOL_NAME
+	_zfs_godown_load up
+	rm -f $(_zfs_godown_marker)
+}
+
+# Called before mounting: import a pool that a shutdown exported.
+_zfs_godown_import()
+{
+	[ "$ZFS_GODOWN" = 1 ] || return 0
+	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 && return 0
+	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 || return 0
+	$ZPOOL_PROG import -d /dev/mapper -N $SCRATCH_ZPOOL_NAME
 }
