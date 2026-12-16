@@ -19,6 +19,11 @@ testfile=$TEST_DIR/$seq.txt
 
 _require_scratch
 _require_scratch_shutdown
+# t_open_tmpfiles shuts the filesystem down itself with the GOINGDOWN ioctl
+# while it holds the files open; zfs's emulated shutdown can't be driven
+# from there.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs shutdown is emulated; t_open_tmpfiles needs the GOINGDOWN ioctl"
 _require_metadata_journaling
 _require_test_program "t_open_tmpfiles"
 
