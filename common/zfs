@@ -452,6 +452,66 @@ _zfs_godown_import()
 	$ZPOOL_PROG import -d /dev/mapper -N $SCRATCH_ZPOOL_NAME
 }
 
+# Pools on a device of a dm helper's own.
+#
+# dm-log-writes and dm-thin make the filesystem on, and mount, a device of
+# their own (LOGWRITES_DMDEV, DMTHIN_VOL_DEV) rather than $SCRATCH_DEV,
+# and log-writes tests then rewrite that device underneath with
+# replay-log, to the state it had at some earlier mark or flush, before
+# mounting it again.  On ZFS that means the scratch pool lives on the
+# device, mounting imports it from what is on the device now (ZIL replay
+# included), and unmounting exports it, so nothing cached survives a
+# replay.  -f on import: a replayed image is a pool that was never
+# exported.
+_zfs_dev_mkfs()
+{
+	local dev=$1
+	shift
+	_zfs_destroy_scratch_pool
+	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS "$@" $MKFS_OPTIONS \
+		$SCRATCH_ZPOOL_NAME $dev && _zfs_set_default_recordsize
+}
+
+_zfs_dev_mount()
+{
+	local dev=$1
+	shift
+	if ! $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG import -f -N -d $dev $SCRATCH_ZPOOL_NAME || return 1
+	fi
+	_mount -t zfs `_common_dev_mount_options $*` $SCRATCH_ZPOOL_NAME $SCRATCH_MNT
+}
+
+_zfs_dev_unmount()
+{
+	_unmount $SCRATCH_MNT
+	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG export $SCRATCH_ZPOOL_NAME
+	fi
+}
+
+# Unmount, export, and check the pool on the device with zdb.
+_zfs_dev_check()
+{
+	local dev=$1 rc
+	_zfs_dev_unmount > /dev/null 2>&1
+	[ "${ZFS_CHECK:-zdb}" = none ] && return 0
+	$ZDB_PROG -e -p $dev -b $ZFS_ZDB_OPTS $SCRATCH_ZPOOL_NAME > $tmp.zdb 2>&1
+	rc=$?
+	if [ $rc -ne 0 ]; then
+		_log_err "_check_zfs: pool $SCRATCH_ZPOOL_NAME on $dev is inconsistent (zdb exit $rc)"
+		echo "*** zdb output ***"	>> $seqres.full
+		cat $tmp.zdb			>> $seqres.full
+		echo "*** end zdb output"	>> $seqres.full
+		rm -f $tmp.zdb
+		status=1
+		[ "$iam" != "check" ] && _exit 1
+		return 1
+	fi
+	rm -f $tmp.zdb
+	return 0
+}
+
 # Offline consistency check.
 #
 # ZFS has no fsck, but zdb can do the part of one that matters here: with
