@@ -112,6 +112,11 @@ _log_writes_mark()
 
 _log_writes_mkfs()
 {
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_dev_mkfs $LOGWRITES_DMDEV "$@"
+		_log_writes_mark mkfs
+		return
+	fi
 	_scratch_options mkfs
 	_mkfs_dev $SCRATCH_OPTIONS $@ $LOGWRITES_DMDEV
 	_log_writes_mark mkfs
@@ -119,6 +124,10 @@ _log_writes_mkfs()
 
 _log_writes_mount()
 {
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_dev_mount $LOGWRITES_DMDEV $*
+		return
+	fi
 	_scratch_options mount
 	_mount -t $FSTYP `_common_dev_mount_options $*` $SCRATCH_OPTIONS \
 		$LOGWRITES_DMDEV $SCRATCH_MNT
@@ -126,6 +135,10 @@ _log_writes_mount()
 
 _log_writes_unmount()
 {
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_dev_unmount
+		return
+	fi
 	_unmount $SCRATCH_MNT
 }
 
@@ -158,6 +171,7 @@ _log_writes_remove()
 _log_writes_cleanup()
 {
 	_unmount $SCRATCH_MNT > /dev/null 2>&1
+	[ "$FSTYP" = "zfs" ] && _zfs_dev_unmount > /dev/null 2>&1
 	_log_writes_remove
 }
 
