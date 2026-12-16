@@ -117,14 +117,16 @@ _dmerror_mount()
 
 _dmerror_unmount()
 {
-	# A whole-device error suspends a ZFS pool, and a suspended pool
-	# can't be unmounted (or exported) until it is resumed: umount waits
-	# in zil_close() for a txg that never syncs.  Bring the device back
-	# and resume the pool first, as an administrator would.  ZFS then
-	# retries the writes that failed instead of dropping them.
+	# A ZFS pool whose device fails every write suspends, and a
+	# suspended pool can't be unmounted (or exported) until it is
+	# resumed: umount waits in zil_close() for a txg that never syncs.
+	# The pool may not be suspended yet (umount's own sync is what
+	# fails), so whenever the error table is loaded, bring the device
+	# back first, as an administrator would.  ZFS then retries the
+	# writes that failed instead of dropping them.
 	if [ "$FSTYP" = "zfs" ] && \
-	   [ "$($ZPOOL_PROG list -H -o health $SCRATCH_ZPOOL_NAME 2>/dev/null)" = SUSPENDED ]; then
-		echo "zfs: pool suspended, loading the working table before unmount" >> $seqres.full
+	   $DMSETUP_PROG table $DMERROR_NAME 2>/dev/null | grep -qw error; then
+		echo "zfs: error table loaded, loading the working table before unmount" >> $seqres.full
 		_dmerror_load_working_table
 	fi
 	_unmount $SCRATCH_MNT

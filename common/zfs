@@ -492,12 +492,28 @@ _zfs_dev_mkfs()
 
 _zfs_dev_mount()
 {
-	local dev=$1
+	local dev=$1 opts=() trim=
 	shift
+	# ZFS has no discard mount option: the pool's autotrim property
+	# issues TRIM for freed space instead, so turn that on when a test
+	# asks for -o discard.
+	while [ $# -gt 0 ]; do
+		if [ "$1" = "-o" ] && [ -n "$2" ]; then
+			local o=$(echo "$2" | tr ',' '\n' | grep -vx discard | paste -sd,)
+			[ "$o" != "$2" ] && trim=1
+			[ -n "$o" ] && opts+=(-o "$o")
+			shift 2
+		else
+			opts+=("$1")
+			shift
+		fi
+	done
 	if ! $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
 		$ZPOOL_PROG import -f -N -d $dev $SCRATCH_ZPOOL_NAME || return 1
 	fi
-	_mount -t zfs `_common_dev_mount_options $*` $SCRATCH_ZPOOL_NAME $SCRATCH_MNT
+	[ -n "$trim" ] && $ZPOOL_PROG set autotrim=on $SCRATCH_ZPOOL_NAME
+	_mount -t zfs `_common_dev_mount_options "${opts[@]}"` \
+		$SCRATCH_ZPOOL_NAME $SCRATCH_MNT
 }
 
 _zfs_dev_unmount()

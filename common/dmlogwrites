@@ -183,10 +183,16 @@ _log_writes_find_next_fua()
 {
 	local start_entry=$1
 	local ret
+	local stop=--next-fua
+
+	# ZFS never writes with FUA: it orders its writes with cache flushes
+	# (data, flush, uberblocks, flush), so its consistency points are
+	# the flushes.
+	[ "$FSTYP" = "zfs" ] && stop=--next-flush
 
 	[ -z "$start_entry" ] && start_entry=0
 	ret=$($here/src/log-writes/replay-log --find --log $LOGWRITES_DEV \
-	      --next-fua --start-entry $start_entry 2> /dev/null)
+	      $stop --start-entry $start_entry 2> /dev/null)
 	[ -z "$ret" ] && return
 
 	# Result should be something like "1024@offset" where 1024 is the
