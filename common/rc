@@ -447,6 +447,7 @@ _try_scratch_mount()
 	if [ "$FSTYP" = "zfs" ] && [ -n "$NON_FLAKEY_DEV" ]; then
 		_zfs_flakey_import
 	fi
+	[ "$FSTYP" = "zfs" ] && _zfs_godown_import
 	_mount -t $FSTYP$FUSE_SUBTYP `_scratch_mount_options $*`
 	mount_ret=$?
 	[ $mount_ret -ne 0 ] && return $mount_ret
@@ -536,6 +537,7 @@ _scratch_unmount()
 		if [ "$FSTYP" = "zfs" ] && [ -n "$NON_FLAKEY_DEV" ]; then
 			_zfs_flakey_export
 		fi
+		[ "$FSTYP" = "zfs" ] && _zfs_godown_unmounted
 		;;
 	tmpfs)
 		_unmount $SCRATCH_MNT
@@ -590,6 +592,10 @@ _scratch_cycle_mount()
 
 _scratch_shutdown()
 {
+	if [ $FSTYP = "zfs" ]; then
+		_zfs_scratch_shutdown $*
+		return
+	fi
 	if [ $FSTYP = "overlay" ]; then
 		# In lagacy overlay usage, it may specify directory as
 		# SCRATCH_DEV, in this case OVL_BASE_SCRATCH_DEV
@@ -4325,6 +4331,11 @@ _require_exportfs()
 _require_scratch_shutdown()
 {
 	[ -x $here/src/godown ] || _notrun "src/godown executable not found"
+
+	if [ $FSTYP = "zfs" ]; then
+		_zfs_require_scratch_shutdown
+		return
+	fi
 
 	_scratch_mkfs > /dev/null 2>&1 || _notrun "_scratch_mkfs failed on $SCRATCH_DEV"
 	_scratch_mount
