@@ -26,6 +26,7 @@ _zfs_destroy_scratch_pool()
 		$ZPOOL_PROG destroy -f $SCRATCH_ZPOOL_NAME
 	fi
 	_zfs_godown_remove
+	_zfs_godown_remove_stale
 	if [ -n "$SCRATCH_DEV" ] && [ -b "$SCRATCH_DEV" ]; then
 		losetup -j $SCRATCH_DEV | awk -F: '{print $1}' | \
 			xargs -r -n1 losetup -d
@@ -124,6 +125,7 @@ _zfs_scratch_mkfs_sized()
 	local loop
 	loop=$(losetup --find --show --sizelimit=$fssize $SCRATCH_DEV) || \
 		_fail "losetup --sizelimit=$fssize $SCRATCH_DEV failed"
+	[ "$ZFS_GODOWN" = 1 ] && loop=$(_zfs_godown_setup $loop)
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS \
 		$MKFS_OPTIONS $* $SCRATCH_ZPOOL_NAME $loop && \
 		_zfs_set_default_recordsize
@@ -391,18 +393,21 @@ _zfs_godown_marker()
 
 _zfs_godown_table()
 {
-	local size=$(blockdev --getsz $SCRATCH_DEV)
+	local lower=${ZFS_GODOWN_LOWER:-$SCRATCH_DEV}
+	local size=$(blockdev --getsz $lower)
 	if [ "$1" = drop ]; then
-		echo "0 $size flakey $SCRATCH_DEV 0 0 180 1 drop_writes"
+		echo "0 $size flakey $lower 0 0 180 1 drop_writes"
 	else
-		echo "0 $size flakey $SCRATCH_DEV 0 180 0"
+		echo "0 $size flakey $lower 0 180 0"
 	fi
 }
 
 # Create the passthrough device (the pool must already be gone) and print
 # its path for zpool create.
+# Put the shutdown device over $1 (default $SCRATCH_DEV) and print its path.
 _zfs_godown_setup()
 {
+	export ZFS_GODOWN_LOWER=${1:-$SCRATCH_DEV}
 	_dmsetup_create $ZFS_GODOWN_NAME --table "$(_zfs_godown_table up)" || \
 		_fatal "failed to create $ZFS_GODOWN_NAME"
 	rm -f $(_zfs_godown_marker)
@@ -427,13 +432,53 @@ _zfs_godown_remove()
 	$DMSETUP_PROG resume $ZFS_GODOWN_NAME >/dev/null 2>&1
 	_dmsetup_remove $ZFS_GODOWN_NAME
 	rm -f $(_zfs_godown_marker)
+	unset ZFS_GODOWN_LOWER
 }
 
 _zfs_require_scratch_shutdown()
 {
 	_require_dm_target flakey
 	export ZFS_GODOWN=1
+	_zfs_godown_adopt
 }
+
+# Remove shutdown devices that earlier tests left behind (their pool is
+# exported or destroyed by now).
+_zfs_godown_remove_stale()
+{
+	local d
+	for d in $($DMSETUP_PROG ls 2>/dev/null | awk '/^zfs-godown\./ {print $1}'); do
+		[ "$d" = "$ZFS_GODOWN_NAME" ] && continue
+		$DMSETUP_PROG resume $d >/dev/null 2>&1
+		_dmsetup_remove $d >/dev/null 2>&1
+	done
+}
+
+# Some tests shut down the scratch pool an earlier test left behind without
+# making a new one (generic/417).  Move such a pool onto the shutdown
+# device: export it, put the device over $SCRATCH_DEV and import it from
+# there.  A pool made later by _scratch_mkfs gets the device anyway.
+_zfs_godown_adopt()
+{
+	local mounted= lower
+	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 || return 0
+	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 && return 0
+	[ -n "$ZFS_SCRATCH_VDEV" ] && return 0
+	grep -q " $SCRATCH_MNT zfs " /proc/mounts && mounted=1
+	[ -n "$mounted" ] && _unmount $SCRATCH_MNT
+	$ZPOOL_PROG export $SCRATCH_ZPOOL_NAME || \
+		_notrun "cannot export the scratch pool to put the shutdown device under it"
+	_zfs_godown_remove_stale
+	# A pool from _scratch_mkfs_sized is on a loop device over $SCRATCH_DEV.
+	lower=$(losetup -j $SCRATCH_DEV 2>/dev/null | cut -d: -f1 | head -1)
+	lower=${lower:-$SCRATCH_DEV}
+	_zfs_godown_setup $lower > /dev/null
+	$ZPOOL_PROG import -d $(_zfs_godown_dev) -N $SCRATCH_ZPOOL_NAME || \
+		_fail "cannot import the scratch pool from $ZFS_GODOWN_NAME"
+	[ -n "$mounted" ] && _scratch_mount
+	return 0
+}
+
 
 _zfs_scratch_shutdown()
 {
