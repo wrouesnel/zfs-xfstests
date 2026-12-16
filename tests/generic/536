@@ -26,6 +26,9 @@ $XFS_IO_PROG -f -c "pwrite -S 0xab 0 100m" -c fsync $SCRATCH_MNT/spc \
 	>> $seqres.full 2>&1
 rm -f $SCRATCH_MNT/spc
 $XFS_IO_PROG -c fsync $SCRATCH_MNT
+# ZFS returns freed space only once the frees sync out in a later txg;
+# until then the writes below can fail with ENOSPC.
+[ "$FSTYP" = "zfs" ] && _scratch_sync
 
 # Write a couple files with particular writeback sequences. The first writes a
 # delalloc extent and triggers writeback on the last page. The second triggers
