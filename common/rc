@@ -2824,6 +2824,12 @@ _filesystem_timestamp_range()
 	btrfs)
 		echo "$s64min $s64max"
 		;;
+	zfs)
+		# znode times are two 64-bit words (seconds, nanoseconds);
+		# the seconds round-trip as a signed 64-bit value and Linux
+		# zfs_setattr() only rejects values outside time64_t.
+		echo "$s64min $s64max"
+		;;
 	overlay)
 		if [ ! -z $OVL_BASE_FSTYP -a $OVL_BASE_FSTYP != "overlay" ]; then
 			_filesystem_timestamp_range $OVL_BASE_TEST_DEV $OVL_BASE_FSTYP
