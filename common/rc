@@ -448,6 +448,7 @@ _try_scratch_mount()
 		_zfs_flakey_import
 	fi
 	[ "$FSTYP" = "zfs" ] && _zfs_godown_import
+	[ "$FSTYP" = "zfs" ] && _zfs_scratch_import
 	_mount -t $FSTYP$FUSE_SUBTYP `_scratch_mount_options $*`
 	mount_ret=$?
 	[ $mount_ret -ne 0 ] && return $mount_ret
