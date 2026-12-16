@@ -36,7 +36,7 @@ _require_attrs
 # as ext3/4 and f2fs for example, fail with ENOSPC even if we attempt to add
 # less than 1000 xattrs with very small values.
 case "$FSTYP" in
-btrfs|xfs)
+btrfs|xfs|zfs)
 	;;
 *)
 	_notrun "Requires support for > 1000 xattrs"

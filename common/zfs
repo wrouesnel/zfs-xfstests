@@ -325,3 +325,14 @@ _require_zfs_no_compress()
 		_notrun "TEST_DEV compression is '$c'; need 'off' for this test"
 	fi
 }
+
+# Names are raw bytes on ZFS unless the dataset was created with utf8only=on
+# or a normalization form (both are create-time-only properties).
+_zfs_require_names_are_bytes()
+{
+	case "$MKFS_OPTIONS $ZFS_SCRATCH_MKFS_OPTS" in
+	*utf8only=on*|*normalization=form*)
+		_notrun "zfs created with utf8only or normalization does not allow unrestricted byte streams for names"
+		;;
+	esac
+}

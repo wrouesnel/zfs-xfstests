@@ -49,6 +49,12 @@ _acl_get_max()
 	bcachefs)
 		echo 251
 		;;
+	zfs)
+		# POSIX ACLs are stored as the system.posix_acl_* xattr; one
+		# too large for the SA spills to a directory xattr, so the
+		# limit is the VFS xattr size: (65536 - 4) / 8 = 8191.
+		echo 8191
+		;;
 	*)
 		echo 0
 		;;
