@@ -51,6 +51,12 @@ _workout()
 
 _require_scratch_nocheck
 _require_dm_target thin-pool
+# The workout runs the thin pool out of space before growing it.  ZFS
+# suspends the whole pool on the first failed write (here ENOSPC from the
+# thin target) until "zpool clear", so the writes and the sync before the
+# grow never return.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool when the thin pool runs out of space"
 
 _setup_thin
 _workout
