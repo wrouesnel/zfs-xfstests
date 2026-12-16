@@ -5843,6 +5843,9 @@ _require_names_are_bytes() {
         ext2|ext3|ext4|f2fs|xfs|btrfs)
 		# do nothing
 	        ;;
+	zfs)
+		_zfs_require_names_are_bytes
+		;;
 	*)
                 _notrun "$FSTYP does not allow unrestricted byte streams for names"
 		;;
