@@ -25,6 +25,8 @@ _dmhugedisk_init()
 
 	_dmsetup_remove $DMHUGE_TEST
 	_dmsetup_remove $DMHUGE_TEST_ZERO
+	# the snapshot's COW store is $SCRATCH_DEV, which a pool holds open
+	[ "$FSTYP" = "zfs" ] && _zfs_destroy_scratch_pool
 
 	local blk_dev_size=$1
 
@@ -43,6 +45,7 @@ _dmhugedisk_init()
 _dmhugedisk_cleanup()
 {
 	_unmount $SCRATCH_MNT > /dev/null 2>&1
+	[ "$FSTYP" = "zfs" ] && _zfs_callerdev_release $DMHUGEDISK_DEV
 	_dmsetup_remove $DMHUGE_TEST
 	_dmsetup_remove $DMHUGE_TEST_ZERO
 }
