@@ -71,6 +71,7 @@ _get_scsi_debug_dev()
 _put_scsi_debug_dev()
 {
 	lsmod | grep -wq scsi_debug || return
+	[ "$FSTYP" = "zfs" ] && _zfs_callerdev_export_all
 	$UDEV_SETTLE_PROG
 	_patient_rmmod scsi_debug || _fail "Could not remove scsi_debug module"
 }

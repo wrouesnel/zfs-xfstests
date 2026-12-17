@@ -25,6 +25,7 @@ _zfs_destroy_scratch_pool()
 	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME > /dev/null 2>&1; then
 		$ZPOOL_PROG destroy -f $SCRATCH_ZPOOL_NAME
 	fi
+	_zfs_callerdev_export_all
 	_zfs_godown_remove
 	_zfs_godown_remove_stale
 	# A pool a crashed test never destroyed leaves its labels on the log
@@ -89,7 +90,7 @@ ZFS_SCRATCH_MKFS_OPTS="-O mountpoint=legacy -O relatime=off -O compression=off"
 # override via `zfs set` without conflicting with `zpool create -O`.
 _zfs_set_default_recordsize()
 {
-	$ZFS_PROG set recordsize=64K $SCRATCH_ZPOOL_NAME
+	$ZFS_PROG set recordsize=64K ${1:-$SCRATCH_ZPOOL_NAME}
 }
 
 # A separate intent log device (SLOG) for the scratch pool.
@@ -152,7 +153,7 @@ _zfs_scratch_mkfs()
 	fi
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS $* $MKFS_OPTIONS \
 		$SCRATCH_ZPOOL_NAME $vdev $log && \
-		_zfs_set_default_recordsize
+		_zfs_set_default_recordsize && _zfs_scratch_release
 }
 
 # Create a scratch zpool spanning $SCRATCH_DEV_POOL.
@@ -181,7 +182,18 @@ _zfs_scratch_mkfs_sized()
 	fi
 	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS \
 		$MKFS_OPTIONS $* $SCRATCH_ZPOOL_NAME $loop $log && \
-		_zfs_set_default_recordsize
+		_zfs_set_default_recordsize && _zfs_scratch_release
+}
+
+# xfs or ext4 left by mkfs holds nothing open, and tests that put LVM on
+# $SCRATCH_DEV (_require_scratch_nolvm) count on that: generic/081 makes
+# a sized filesystem, then runs vgcreate on the device.  An imported pool
+# (and a sized pool's loop device) hold it open, so for those tests mkfs
+# destroys the pool again; they never mount it.
+_zfs_scratch_release()
+{
+	[ "$ZFS_SCRATCH_RELEASE" = 1 ] && _zfs_destroy_scratch_pool
+	return 0
 }
 
 # Create a dataset on $TEST_DEV (which must already be a pool/parent-dataset).
@@ -190,18 +202,10 @@ _zfs_test_mkfs()
 	$ZFS_PROG create -o mountpoint=legacy $* $TEST_DEV
 }
 
-# _try_mkfs_dev builds a filesystem on a device the test supplies itself:
-# a loop device or image inside $SCRATCH_MNT, an LVM volume, a scsi_debug
-# disk.  The test then mounts that device directly.  Neither half maps to
-# ZFS.  Making a filesystem there means a second pool, but a pool is
-# mounted by dataset name, not by its backing device, so the test's mount
-# has nothing to name; and the pool cannot reuse $SCRATCH_ZPOOL_NAME,
-# which is already imported ("cannot create 'scratch': pool already
-# exists" -- how generic/648 failed).  Skip instead of failing, so these
-# tests report why rather than needing to be listed in exclude.zfs.txt.
+# _try_mkfs_dev: see "Caller-supplied devices" below.
 _zfs_try_mkfs_dev()
 {
-	_notrun "ZFS mounts a pool by dataset name, not by backing device; cannot mkfs a caller-supplied device"
+	_zfs_callerdev_mkfs "$@"
 }
 
 # Emit the mount-source argument used by _scratch_mount_options. For ZFS the
@@ -732,10 +736,16 @@ _zfs_dev_check()
 _zfs_check_pool()
 {
 	local pool=$1 ds=$2 mnt=$3
-	local mounted= dirs= pdirs= d rc ok=1
+	local mounted= dirs= pdirs= d rc ok=1 guid
 
 	[ "${ZFS_CHECK:-zdb}" = none ] && return 0
+	# a caller pool on a file in $SCRATCH_MNT keeps it busy
+	[ "$pool" = "$SCRATCH_ZPOOL_NAME" ] && _zfs_callerdev_export_all
 	$ZPOOL_PROG list -H $pool >/dev/null 2>&1 || return 0
+	# zdb and the import go by GUID: zdb -e scans the whole of each
+	# directory (/dev), where stale labels of an older pool of the same
+	# name make the name ambiguous.
+	guid=$($ZPOOL_PROG get -H -o value guid $pool)
 
 	for d in $($ZPOOL_PROG status -P $pool | \
 		   $AWK_PROG '$1 ~ /^\// { print $1 }' | xargs -r -n1 dirname | sort -u); do
@@ -758,7 +768,7 @@ _zfs_check_pool()
 		_log_err "_check_zfs: cannot export $pool"
 		ok=0
 	else
-		$ZDB_PROG -e $pdirs -b $ZFS_ZDB_OPTS $pool > $tmp.zdb 2>&1
+		$ZDB_PROG -e $pdirs -b $ZFS_ZDB_OPTS $guid > $tmp.zdb 2>&1
 		rc=$?
 		if [ $rc -ne 0 ]; then
 			_log_err "_check_zfs: pool $pool is inconsistent (zdb exit $rc)"
@@ -768,7 +778,7 @@ _zfs_check_pool()
 			ok=0
 		fi
 		rm -f $tmp.zdb
-		if ! $ZPOOL_PROG import $dirs -N $pool >> $seqres.full 2>&1; then
+		if ! $ZPOOL_PROG import $dirs -N $guid >> $seqres.full 2>&1; then
 			_log_err "_check_zfs: cannot re-import $pool"
 			ok=0
 		elif [ -n "$mounted" ]; then
@@ -793,4 +803,227 @@ _check_zfs_test_fs()
 {
 	[ "$ZFS_CHECK_TEST" = 1 ] || return 0
 	_zfs_check_pool ${TEST_DEV%%/*} $TEST_DEV $TEST_DIR
+}
+
+# Caller-supplied devices.
+#
+# Some tests make a filesystem on a device of their own (a loop device or
+# an image file in $SCRATCH_MNT, an LVM volume or snapshot, a scsi_debug
+# disk, a dm huge disk) with _mkfs_dev and then mount that device.  On zfs
+# the device gets a pool of its own, with a random name so it collides
+# neither with the scratch pool nor with another caller pool, and _mount
+# of the device imports the pool from it and mounts its root dataset.
+#
+# The pool is imported only while it is mounted: mkfs exports it at once,
+# as mkfs leaves nothing mounted, and _unmount of its last mount exports
+# it.  Nothing cached in the ARC then survives a remount, a device the
+# test changed underneath (a snapshot, an error table) is read afresh,
+# and an LVM snapshot of the device can be mounted in place of its origin
+# (generic/081: an origin still imported would hold the same pool GUID).
+# The pools are created failmode=continue, as the dm-error pool is: the
+# device is often stacked on something a test then breaks, and EIO lets
+# the test go on where failmode=wait would hang it.
+#
+# A mount of $SCRATCH_DEV itself mounts the scratch pool.  zpool create
+# partitions a whole disk (scsi_debug) and puts the vdev in partition 1,
+# so that partition is searched too.
+_zfs_callerdev_prefix()
+{
+	echo "${SCRATCH_ZPOOL_NAME}-dev"
+}
+
+# The paths a pool made on device or file $1 can have as its vdev.
+_zfs_callerdev_paths()
+{
+	local dev=$(readlink -f "$1") b p
+	echo $dev
+	[ -b "$dev" ] || return 0
+	b=$(basename $dev)
+	for p in /sys/class/block/$b/*/partition; do
+		[ -e "$p" ] && [ "$(cat $p)" = 1 ] && \
+			echo /dev/$(basename $(dirname $p))
+	done
+}
+
+_zfs_callerdev_dirs()
+{
+	local p
+	for p in $(_zfs_callerdev_paths "$1"); do
+		echo -n " -d $p"
+	done
+}
+
+# The imported pool, if any, with a vdev on device or file $1.
+_zfs_callerdev_pool()
+{
+	local paths=" $(_zfs_callerdev_paths "$1" | tr '\n' ' ') " pool l
+	$ZPOOL_PROG list -HPv -o name 2>/dev/null | while IFS= read -r l; do
+		case "$l" in
+		$'\t'*)
+			l=$(readlink -f "${l#$'\t'}")
+			[[ "$paths" == *" $l "* ]] && echo $pool && break ;;
+		*)	pool=$l ;;
+		esac
+	done
+}
+
+_zfs_is_scratch_dev()
+{
+	[ -n "$SCRATCH_DEV" ] && [ -e "$1" ] && \
+		[ "$(readlink -f "$1")" = "$(readlink -f "$SCRATCH_DEV")" ]
+}
+
+_zfs_callerdev_mkfs()
+{
+	local dev=$1 pool fm=
+	shift
+	[ -e "$dev" ] || { echo "$dev: no such device or file" >&2; return 1; }
+	if _zfs_is_scratch_dev "$dev"; then
+		_zfs_scratch_mkfs "$@"
+		return
+	fi
+	dev=$(readlink -f "$dev")
+	pool=$(_zfs_callerdev_pool $dev)
+	[ -n "$pool" ] && $ZPOOL_PROG destroy -f $pool
+	pool=$(_zfs_callerdev_prefix)$RANDOM
+	[[ "$ZFS_SCRATCH_MKFS_OPTS $*" == *failmode=* ]] || fm="-o failmode=continue"
+	$ZPOOL_PROG create -f $fm $ZFS_SCRATCH_MKFS_OPTS "$@" $MKFS_OPTIONS \
+		$pool $dev || return 1
+	_zfs_set_default_recordsize $pool
+	$ZPOOL_PROG export $pool
+}
+
+# Import the pool on device or file $1 if it isn't already, and print its
+# name.  -f: a device a test crashed or errored was never exported.
+_zfs_callerdev_import()
+{
+	local dev=$1 pool guid name
+	pool=$(_zfs_callerdev_pool $dev)
+	if [ -z "$pool" ]; then
+		set -- $($ZPOOL_PROG import $(_zfs_callerdev_dirs $dev) 2>/dev/null | \
+			 $AWK_PROG '$1 == "pool:" { n = $2 } $1 == "id:" { print n, $2; exit }')
+		name=$1 guid=$2
+		[ -n "$guid" ] || return 1
+		pool=$name
+		# a clone of a pool that is imported keeps its name
+		$ZPOOL_PROG list -H $name >/dev/null 2>&1 && \
+			pool=$(_zfs_callerdev_prefix)$RANDOM
+		$ZPOOL_PROG import -f -N $(_zfs_callerdev_dirs $dev) $guid \
+			$([ "$pool" != "$name" ] && echo $pool) >/dev/null || return 1
+	fi
+	echo $pool
+}
+
+# Export a caller pool, as unmounting it would: hard (-F, dropping what
+# it hasn't written) if its device is failing and a plain export can't
+# write the labels.
+_zfs_callerdev_export()
+{
+	local pool=$1
+	$ZPOOL_PROG list -H $pool >/dev/null 2>&1 || return 0
+	$ZPOOL_PROG export $pool >/dev/null 2>&1 || \
+		$ZPOOL_PROG export -F $pool >/dev/null 2>&1 || \
+		echo "cannot export $pool" >&2
+}
+
+_zfs_callerdev_export_all()
+{
+	local pool
+	for pool in $($ZPOOL_PROG list -H -o name 2>/dev/null | \
+		      grep "^$(_zfs_callerdev_prefix)[0-9]*$"); do
+		$UMOUNT_PROG -R $(awk -v p=$pool '$1 == p || index($1, p "/") == 1 { print $2 }' \
+				/proc/mounts) >/dev/null 2>&1
+		_zfs_callerdev_export $pool
+	done
+}
+
+# Release the pool on device $1 (before the test detaches the device).
+_zfs_callerdev_release()
+{
+	local pool=$(_zfs_callerdev_pool "$1")
+	[ -n "$pool" ] || return 0
+	$UMOUNT_PROG $(awk -v p=$pool '$1 == p { print $2 }' /proc/mounts) \
+		>/dev/null 2>&1
+	_zfs_callerdev_export $pool
+}
+
+# _mount for zfs: a mount of a block device or image file becomes a mount
+# of the pool on it; anything else (a dataset, --bind, --move,
+# --make-*) goes to mount unchanged.
+_zfs_mount()
+{
+	local args=("$@") opts=() pos=() i a src
+	for ((i = 0; i < ${#args[@]}; i++)); do
+		a=${args[$i]}
+		case "$a" in
+		--bind|--rbind|-B|-R|--move|-M|--make-*|-a|--all)
+			$MOUNT_PROG "$@"; return ;;
+		-t)	i=$((i + 1)) ;;
+		-t*|--types=*) ;;
+		-o)	i=$((i + 1))
+			a=$(echo "${args[$i]}" | tr ',' '\n' | grep -vx loop | paste -sd,)
+			[ -n "$a" ] && opts+=(-o "$a") ;;
+		-*)	opts+=("$a") ;;
+		*)	pos+=("$a") ;;
+		esac
+	done
+	src=${pos[0]}
+	if [ ${#pos[@]} -ne 2 ] || { [ ! -b "$src" ] && [ ! -f "$src" ]; }; then
+		$MOUNT_PROG "$@"
+		return
+	fi
+	if _zfs_is_scratch_dev "$src"; then
+		_zfs_scratch_import
+		src=$(_zfs_scratch_mount_source)
+	else
+		src=$(_zfs_callerdev_import "$src") || {
+			echo "mount: ${pos[0]}: no zfs pool found" >&2
+			return 32
+		}
+	fi
+	$MOUNT_PROG -t zfs "${opts[@]}" $src "${pos[1]}"
+}
+
+# After an _unmount: export a caller pool that was mounted there and has
+# no mounts left.
+_zfs_unmounted()
+{
+	local pool=$1
+	case "$pool" in
+	$(_zfs_callerdev_prefix)[0-9]*) ;;
+	*)	return 0 ;;
+	esac
+	$AWK_PROG -v p=$pool '$1 == p || index($1, p "/") == 1 { f = 1 } END { exit !f }' \
+		/proc/mounts && return 0
+	_zfs_callerdev_export $pool
+}
+
+# fsck of a caller device: zdb on the exported pool.
+_zfs_check_dev_fs()
+{
+	local dev=$1 pool guid rc
+	pool=$(_zfs_callerdev_pool $dev)
+	if [ -n "$pool" ]; then
+		$AWK_PROG -v p=$pool '$1 == p { f = 1 } END { exit !f }' /proc/mounts && return 0
+		_zfs_callerdev_export $pool
+	fi
+	[ "${ZFS_CHECK:-zdb}" = none ] && return 0
+	guid=$($ZPOOL_PROG import $(_zfs_callerdev_dirs $dev) 2>/dev/null | \
+		$AWK_PROG '$1 == "id:" { print $2; exit }')
+	[ -n "$guid" ] || return 0
+	$ZDB_PROG -e $(_zfs_callerdev_dirs $dev | sed 's/-d /-p /g') -b \
+		$ZFS_ZDB_OPTS $guid > $tmp.zdb 2>&1
+	rc=$?
+	if [ $rc -ne 0 ]; then
+		_log_err "_check_zfs: pool on $dev is inconsistent (zdb exit $rc)"
+		echo "*** zdb output ***"	>> $seqres.full
+		cat $tmp.zdb			>> $seqres.full
+		echo "*** end zdb output"	>> $seqres.full
+		rm -f $tmp.zdb
+		status=1
+		[ "$iam" != "check" ] && _exit 1
+		return 1
+	fi
+	rm -f $tmp.zdb
+	return 0
 }

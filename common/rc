@@ -297,6 +297,11 @@ _get_hugepagesize()
 
 _mount()
 {
+    if [ "$FSTYP" = "zfs" ]; then
+	# a device's filesystem is its pool (see common/zfs)
+	_zfs_mount $*
+	return
+    fi
     $MOUNT_PROG $*
 }
 
@@ -396,16 +401,23 @@ _common_dev_mount_options()
 	echo $MOUNT_OPTIONS $SELINUX_MOUNT_OPTIONS $*
 }
 
+# What a scratch mount shows as its source in /proc/mounts and findmnt:
+# $SCRATCH_DEV, or on zfs the pool's dataset.
+_scratch_mount_source()
+{
+	if [ "$FSTYP" == "zfs" ]; then
+		_zfs_scratch_mount_source
+	else
+		echo "$SCRATCH_DEV"
+	fi
+}
+
 _scratch_mount_options()
 {
 	_scratch_options mount
 
-	local mount_source="$SCRATCH_DEV"
-	if [ "$FSTYP" == "zfs" ]; then
-		mount_source=$(_zfs_scratch_mount_source)
-	fi
 	echo `_common_dev_mount_options $*` $SCRATCH_OPTIONS \
-					$mount_source $SCRATCH_MNT
+					$(_scratch_mount_source) $SCRATCH_MNT
 }
 
 _supports_filetype()
@@ -507,8 +519,12 @@ _unmount()
 	local errlog="$tmp.$BASHPID.umount.err"
 
 	rm -f "$outlog" "$errlog"
+	local zpool=
+	[ "$FSTYP" = "zfs" ] && \
+		zpool=$(findmnt -n -o SOURCE -M "${@: -1}" 2>/dev/null | head -1)
 	$UMOUNT_PROG "$@" 2> "$errlog" > "$outlog"
 	local res="${PIPESTATUS[0]}"
+	[ $res -eq 0 ] && [ -n "$zpool" ] && _zfs_unmounted "$zpool"
 
 	if [ -s "$outlog" ]; then
 		cat "$outlog" >> $seqres.full
@@ -2186,6 +2202,13 @@ _require_scratch_nolvm()
 	# device is an lvm device.
 	$LVM_PROG lvdisplay $SCRATCH_DEV > /dev/null 2>&1
 	[ $? -eq 0 ] && _notrun "test requires a non-lvm scratch device"
+
+	# The test puts LVM on $SCRATCH_DEV, which an imported pool holds
+	# open (see _zfs_scratch_release).
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_destroy_scratch_pool
+		ZFS_SCRATCH_RELEASE=1
+	fi
 }
 
 _require_no_compress()
@@ -3962,7 +3985,11 @@ _check_dev_fs()
         _check_f2fs_filesystem $device
         ;;
     zfs)
-	_check_zfs_scratch_fs
+	if [ "$device" = "$SCRATCH_DEV" ]; then
+		_check_zfs_scratch_fs
+	else
+		_zfs_check_dev_fs $device
+	fi
 	;;
     *)
 	_check_generic_filesystem $device
@@ -4837,6 +4864,7 @@ _create_loop_device_like_bdev()
 _destroy_loop_device()
 {
 	local dev=$1
+	[ "$FSTYP" = "zfs" ] && _zfs_callerdev_release $dev
 	losetup -d $dev || _fail "Cannot destroy loop device $dev"
 }
 
