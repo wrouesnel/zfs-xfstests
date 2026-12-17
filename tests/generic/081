@@ -51,6 +51,11 @@ _require_test
 _require_scratch_nolvm
 _require_dm_target snapshot
 _require_command $LVM_PROG lvm
+# The snapshot overflowing fails every I/O to it.  zfs suspends a pool whose
+# writes fail, whatever its failmode, and unmounting it then waits for a
+# txg that can never sync, until the device comes back.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool when its snapshot device overflows"
 
 echo "Silence is golden"
 

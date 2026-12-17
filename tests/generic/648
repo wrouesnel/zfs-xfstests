@@ -37,6 +37,12 @@ _require_scratch_reflink
 _require_cp_reflink
 _require_dm_target error
 _require_loop
+# The image's pool sits on a file in the scratch pool.  zfs suspends the
+# scratch pool when dm-error fails its writes, and the image pool's writers
+# then block on it in D state, so the test can neither kill fsstress nor
+# unmount the image until the scratch pool is cleared.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool under the image when its device fails"
 
 echo "Silence is golden."
 
