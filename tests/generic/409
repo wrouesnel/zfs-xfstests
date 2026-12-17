@@ -73,8 +73,9 @@ mpD=$MNTHEAD/"$$"_mpD
 find_mnt()
 {
 	echo "------"
-	findmnt -n -o TARGET,SOURCE $SCRATCH_DEV | \
+	findmnt -n -o TARGET,SOURCE $(_scratch_mount_source) | \
 		sed -e "s;$mpA;mpA;g" \
+		    -e "s; $(_scratch_mount_source)$; SCRATCH_DEV;" \
 		    -e "s;$mpB;mpB;g" \
 		    -e "s;$mpC;mpC;g" \
 		    -e "s;$mpD;mpD;g" | \
