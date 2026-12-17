@@ -63,6 +63,9 @@ _require_scratch_shutdown
 _require_xfs_io_command "falloc"
 _require_xfs_io_command "fpunch"
 _require_xfs_io_command "fzero"
+# zfs emulates a shutdown with a dm device under the scratch pool; the
+# image's pool has none, and src/godown needs FS_IOC_GOINGDOWN.
+[ "$FSTYP" = "zfs" ] && _notrun "zfs shuts down only the scratch pool, not a pool on an image"
 
 _scratch_mkfs >/dev/null 2>&1
 _require_local_device $SCRATCH_DEV

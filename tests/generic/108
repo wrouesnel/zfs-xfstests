@@ -34,6 +34,11 @@ _require_scratch_nolvm
 _require_block_device $SCRATCH_DEV
 _require_scsi_debug
 _require_command "$LVM_PROG" lvm
+# One leg of the stripe failing fails writes to the pool on it.  zfs
+# suspends a pool whose writes fail, whatever its failmode, rather than
+# returning EIO, and fsync and unmount then wait for it forever.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool when part of its device fails"
 # We cannot ensure the Logical Volume is aligned to the zone boundary
 _require_non_zoned_device $SCRATCH_DEV
 

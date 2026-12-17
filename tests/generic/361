@@ -29,6 +29,11 @@ _require_scratch
 _require_block_device $SCRATCH_DEV
 _require_loop
 _require_sparse_files
+# Filling the small scratch fs fails the image's writes.  zfs suspends a
+# pool whose writes fail, whatever its failmode, and unmounting it then
+# waits for a txg that can never sync.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool on the image when its writes fail"
 
 # create a small filesystem to hold another filesystem image
 _scratch_mkfs_sized $((512 * 1024 * 1024)) >>$seqres.full 2>&1
