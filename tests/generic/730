@@ -25,6 +25,11 @@ _cleanup()
 _require_test
 _require_block_device $TEST_DEV
 _require_scsi_debug
+# Removing the disk with dirty data fails the next txg's writes.  zfs
+# suspends a pool whose writes fail, whatever its failmode, and unmount
+# then waits for it forever (openzfs/zfs#19966).
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs suspends the pool when its device is removed with dirty data"
 
 size=$(_small_fs_size_mb 256)
 SCSI_DEBUG_DEV=`_get_scsi_debug_dev 512 512 0 $size`
