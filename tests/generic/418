@@ -22,8 +22,7 @@ _begin_fstest auto rw
 
 _require_test
 _require_odirect
-# zfs: TEST_DEV is a dataset; only the DIO alignment of TEST_DIR is used
-[ "$FSTYP" = zfs ] || _require_block_device $TEST_DEV
+_require_block_device $TEST_DEV
 _require_test_program "dio-invalidate-cache"
 _require_test_program "feature"
 
