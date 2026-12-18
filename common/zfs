@@ -919,6 +919,14 @@ _zfs_callerdev_mkfs()
 	local dev=$1 pool fm=
 	shift
 	[ -e "$dev" ] || { echo "$dev: no such device or file" >&2; return 1; }
+	# ZFS writes anywhere on its vdevs, so it can't use a zoned device
+	# (generic/781's zloop), and a pool create on one can panic a debug
+	# build (a 64K logical block trips vdev_disk_check_alignment).
+	local zoned=$([ -b "$dev" ] && lsblk -dn -o ZONED "$dev" 2>/dev/null)
+	if [ -n "$zoned" ] && [ "$zoned" != none ]; then
+		echo "$dev: zfs can't use a zoned device" >&2
+		return 1
+	fi
 	if _zfs_is_scratch_dev "$dev"; then
 		_zfs_scratch_mkfs "$@"
 		return
