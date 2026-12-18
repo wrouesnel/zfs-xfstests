@@ -25,6 +25,11 @@ _cleanup()
 _require_test
 _require_block_device $TEST_DEV
 _require_scsi_debug
+# Unmount closes the ZIL and syncs a txg, so it writes even with no dirty
+# data, and zfs retries the writes to the removed disk instead of
+# returning EIO: unmount then waits for that txg forever.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs unmount writes to the pool after its device is removed"
 
 size=$(_small_fs_size_mb 256)
 SCSI_DEBUG_DEV=`_get_scsi_debug_dev 512 512 0 $size`
