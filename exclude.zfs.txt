@@ -273,8 +273,14 @@ generic/733
 #     the failed read (388). The fix is not yet in a PR.
 #   475 and 753 also trip a VERIFY on debug builds, in the spill block
 #     path on an I/O error. Its fix is not yet in a PR either.
-# Drop these once #19976 is merged; on debug builds keep 388 until the
-# #20029 fix is merged, and 475 and 753 until the spill fix is.
+#   417 (on kernel 7.0) and 461 hit the same two under the shutdown
+#     emulation: 417's frees read a dropped block and the pool suspends;
+#     461 trips the zfs_get_data() assert on debug builds.  Both passed on
+#     6.8 more often than not.
+# Drop these once #19976 is merged; on debug builds keep 388 and 461
+# until the #20029 fix is merged, and 475 and 753 until the spill fix is.
 generic/388
+generic/417
+generic/461
 generic/475
 generic/753
