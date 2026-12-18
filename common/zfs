@@ -573,6 +573,19 @@ _zfs_godown_remove_stale()
 	done
 }
 
+# Whether block device $1 is $2 or is stacked on it: a dm device lists
+# what it sits on in slaves/, a loop device names its backing file, which
+# losetup -j finds.
+_zfs_dev_over()
+{
+	local b=$(basename $(readlink -f "$1")) want=$(readlink -f "$2") s
+	[ "/dev/$b" = "$want" ] && return 0
+	for s in /sys/class/block/$b/slaves/*; do
+		[ -e "$s" ] && _zfs_dev_over /dev/$(basename $s) "$want" && return 0
+	done
+	losetup -j "$want" 2>/dev/null | cut -d: -f1 | grep -qx "/dev/$b"
+}
+
 # Some tests shut down the scratch pool an earlier test left behind without
 # making a new one (generic/417).  Move such a pool onto the shutdown
 # device: export it, put the device over $SCRATCH_DEV and import it from
@@ -583,6 +596,16 @@ _zfs_godown_adopt()
 	$ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1 || return 0
 	$DMSETUP_PROG info $ZFS_GODOWN_NAME >/dev/null 2>&1 && return 0
 	[ -n "$ZFS_SCRATCH_VDEV" ] && return 0
+	# Only a pool on $SCRATCH_DEV, directly or through the dm and loop
+	# devices tests stack over it, can move there.  A test can point
+	# SCRATCH_DEV at a device of its own just to ask whether shutdown
+	# works (generic/730: a scsi_debug disk).
+	local l on=
+	while read -r l; do
+		[[ "$l" == /* ]] || continue
+		_zfs_dev_over "$l" $SCRATCH_DEV && on=1
+	done < <($ZPOOL_PROG list -HPv -o name $SCRATCH_ZPOOL_NAME 2>/dev/null)
+	[ -n "$on" ] || return 0
 	# Import it back by GUID: stale labels of an older pool of the same
 	# name may sit on the devices too.
 	guid=$($ZPOOL_PROG get -H -o value guid $SCRATCH_ZPOOL_NAME)
