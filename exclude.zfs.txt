@@ -270,8 +270,11 @@ generic/733
 # Upstream:
 #   openzfs/zfs#19966 - the sync() hang on a suspended pool (fix: #19976).
 #   openzfs/zfs#20029 - debug builds assert in zfs_get_data() first, on
-#     the failed read (388).
-# Drop these once #19976 is merged.
+#     the failed read (388). The fix is not yet in a PR.
+#   475 and 753 also trip a VERIFY on debug builds, in the spill block
+#     path on an I/O error. Its fix is not yet in a PR either.
+# Drop these once #19976 is merged; on debug builds keep 388 until the
+# #20029 fix is merged, and 475 and 753 until the spill fix is.
 generic/388
 generic/475
 generic/753
