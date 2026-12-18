@@ -805,6 +805,24 @@ _check_zfs_test_fs()
 	_zfs_check_pool ${TEST_DEV%%/*} $TEST_DEV $TEST_DIR
 }
 
+# On zfs TEST_DEV (and any dataset) is a name, not a device.  A test that
+# requires its filesystem device to be a block device wants a local
+# filesystem on block storage, so a dataset passes when every leaf vdev of
+# its pool is one.  zpool list -HPv prints the pool, then each vdev
+# indented by tabs: the leaves are the lines that are paths.
+_zfs_dataset_on_block_devs()
+{
+	local pool=${1%%/*} l n=0
+
+	$ZFS_PROG list -H -o name "$1" >/dev/null 2>&1 || return 1
+	while read -r l; do
+		[[ "$l" == /* ]] || continue
+		[ -b "$l" ] || return 1
+		n=$((n + 1))
+	done < <($ZPOOL_PROG list -HPv -o name "$pool" 2>/dev/null)
+	[ $n -gt 0 ]
+}
+
 # Caller-supplied devices.
 #
 # Some tests make a filesystem on a device of their own (a loop device or

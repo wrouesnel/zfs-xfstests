@@ -2542,6 +2542,9 @@ _require_block_device()
 		echo "Usage: _require_block_device <dev>" 1>&2
 		_exit 1
 	fi
+	if [ "$FSTYP" = "zfs" ] && _zfs_dataset_on_block_devs "$1"; then
+		return 0
+	fi
 	if [ "`_is_block_dev "$1"`" == "" ]; then
 		_notrun "require $1 to be valid block disk"
 	fi
