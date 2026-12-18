@@ -1,0 +1,69 @@
+Running fstests on ZFS
+======================
+
+This branch runs the generic tests on OpenZFS (FSTYP=zfs). It needs the
+zfs, zpool and zdb tools in PATH or /sbin, and the zfs kernel module.
+
+Configuration
+-------------
+
+TEST_DEV is a dataset in a pool that you create beforehand. The tests
+never destroy it. SCRATCH_DEV is a block device (use a partition) that
+the tests turn into a pool named SCRATCH_ZPOOL_NAME for each scratch
+mkfs. It is overwritten.
+
+    export FSTYP=zfs
+    export TEST_DEV=testpool/test
+    export TEST_DIR=/mnt/test
+    export SCRATCH_DEV=/dev/vdb2
+    export SCRATCH_ZPOOL_NAME=scratchpool
+    export SCRATCH_MNT=/mnt/scratch
+
+Optional:
+
+    # Create every scratch pool with a separate log device (SLOG).
+    # It must be a partition, not a whole disk.
+    export USE_EXTERNAL=yes
+    export SCRATCH_LOGDEV=/dev/vdb3
+
+    # Extra "zpool create" options for scratch pools.
+    export ZFS_MKFS_OPTIONS="-O compression=off"
+
+exclude.zfs.txt lists the tests known to hang or crash, with the
+OpenZFS issues they relate to. Pass it with "-E exclude.zfs.txt".
+
+How the ZFS hooks work
+----------------------
+
+common/zfs holds the ZFS helpers. common/rc and the device-mapper
+helpers call them when FSTYP=zfs.
+
+  * A scratch mkfs creates the scratch pool. A sized mkfs builds the
+    pool on a loop device of that size, stacked on SCRATCH_DEV.
+  * A test that cycles a mount to drop the cache exports and re-imports
+    the pool, because the ARC belongs to the pool, not the dataset.
+  * Shutdown is emulated with a dm-flakey power cut under the pool.
+  * dm-flakey, dm-error, dm-log-writes and dm-thin tests run with the
+    pool on the dm device.
+  * _mkfs_dev and _mount on a device the test supplies (a loop device,
+    an image file, scsi_debug) create and import a pool on that device.
+    Unmounting its last dataset exports the pool.
+  * After each test the test and scratch pools are checked with zdb.
+
+Tests that ZFS can't run report "not run" with the reason. Examples
+are tests that need FIEMAP, unwritten extents, or a block device under
+TEST_DEV, and tests that make ZFS suspend the pool on a failed write.
+
+History
+-------
+
+The ZFS support was written by Bartosz Stebel (implr/xfstests). It was
+extended in implr/xfstests#1 by Patrick Domack, whose commits are kept
+here, and has been carried on from there in this fork.
+
+AI disclosure
+-------------
+
+Changes in this fork after implr/xfstests#1 were AI-generated, and
+reviewed and tested in VMs (OpenZFS master on Linux 6.8) before they
+were committed.
