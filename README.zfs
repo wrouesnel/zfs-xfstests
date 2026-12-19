@@ -29,6 +29,10 @@ Optional:
     # Extra "zpool create" options for scratch pools.
     export ZFS_MKFS_OPTIONS="-O compression=off"
 
+    # recordsize of scratch pools (default 64K). Set the test dataset's
+    # recordsize to match when you create it.
+    export ZFS_RECORDSIZE=16K
+
 exclude.zfs.txt lists the tests known to hang or crash, with the
 OpenZFS issues they relate to. Pass it with "-E exclude.zfs.txt".
 

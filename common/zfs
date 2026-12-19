@@ -88,9 +88,12 @@ ZFS_SCRATCH_MKFS_OPTS="-O mountpoint=legacy -O relatime=off -O compression=off"
 # minimum that resolves the known 36 cases without that fallout.
 # Set after pool creation so callers (e.g. _scratch_mkfs_blocksized) can
 # override via `zfs set` without conflicting with `zpool create -O`.
+# ZFS_RECORDSIZE in the config picks another size for a whole run (some
+# bugs show up only at small record sizes, such as 16K).
+ZFS_RECORDSIZE=${ZFS_RECORDSIZE:-64K}
 _zfs_set_default_recordsize()
 {
-	$ZFS_PROG set recordsize=64K ${1:-$SCRATCH_ZPOOL_NAME}
+	$ZFS_PROG set recordsize=$ZFS_RECORDSIZE ${1:-$SCRATCH_ZPOOL_NAME}
 }
 
 # A separate intent log device (SLOG) for the scratch pool.
