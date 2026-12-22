@@ -249,6 +249,15 @@ _zfs_flakey_dev()
 	echo "/dev/mapper/$FLAKEY_NAME"
 }
 
+# Print "-o failmode=continue" unless the pool options already set a
+# failmode: ZFS_SCRATCH_MKFS_OPTS, MKFS_OPTIONS, or the zpool create
+# options given as arguments.  zpool create refuses a property given twice.
+_zfs_failmode_opt()
+{
+	[[ " $ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS $* " == *failmode=* ]] || \
+		echo "-o failmode=continue"
+}
+
 # Tests run _scratch_mkfs before _init_flakey, so by the time the flakey
 # device exists the pool is on the bare disk underneath it and has to be
 # released for device-mapper to claim the disk.  Rebuild the pool on the
@@ -263,7 +272,7 @@ _zfs_flakey_init()
 
 	# failmode=continue so failed writes return EIO to the caller
 	# instead of suspending the pool, matching the dm-error setup.
-	$ZPOOL_PROG create -f -o failmode=continue \
+	$ZPOOL_PROG create -f $(_zfs_failmode_opt) \
 		$ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS \
 		$SCRATCH_ZPOOL_NAME $(_zfs_flakey_dev) $(_zfs_scratch_log_vdev) || \
 		_fatal "failed to create zpool on dm-flakey device"
@@ -307,7 +316,6 @@ _zfs_flakey_cleanup()
 		unset ZFS_SCRATCH_VDEV
 	fi
 	unset ZFS_FLAKEY_SAVED_VDEV
-	ZFS_SCRATCH_MKFS_OPTS="${ZFS_SCRATCH_MKFS_OPTS/ -o failmode=continue/}"
 }
 
 _zfs_dmerror_init()
@@ -331,7 +339,7 @@ _zfs_dmerror_init()
 			_fatal "failed to create dm linear log device"
 	fi
 
-	$ZPOOL_PROG create -f -o failmode=continue \
+	$ZPOOL_PROG create -f $(_zfs_failmode_opt) \
 		$ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS \
 		$SCRATCH_ZPOOL_NAME $DMERROR_DEV $(_zfs_scratch_log_vdev) || \
 		_fatal "failed to create zpool on dm-error device"
@@ -919,7 +927,7 @@ _zfs_is_scratch_dev()
 
 _zfs_callerdev_mkfs()
 {
-	local dev=$1 pool fm=
+	local dev=$1 pool
 	shift
 	[ -e "$dev" ] || { echo "$dev: no such device or file" >&2; return 1; }
 	# ZFS writes anywhere on its vdevs, so it can't use a zoned device
@@ -938,8 +946,8 @@ _zfs_callerdev_mkfs()
 	pool=$(_zfs_callerdev_pool $dev)
 	[ -n "$pool" ] && $ZPOOL_PROG destroy -f $pool
 	pool=$(_zfs_callerdev_prefix)$RANDOM
-	[[ "$ZFS_SCRATCH_MKFS_OPTS $*" == *failmode=* ]] || fm="-o failmode=continue"
-	$ZPOOL_PROG create -f $fm $ZFS_SCRATCH_MKFS_OPTS "$@" $MKFS_OPTIONS \
+	$ZPOOL_PROG create -f $(_zfs_failmode_opt "$@") $ZFS_SCRATCH_MKFS_OPTS \
+		"$@" $MKFS_OPTIONS \
 		$pool $dev || return 1
 	_zfs_set_default_recordsize $pool
 	$ZPOOL_PROG export $pool
