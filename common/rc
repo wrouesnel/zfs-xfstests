@@ -3115,12 +3115,14 @@ _require_cow_extent_merge()
 # generic/302 has a looser bound than generic/301: after random copy-on-write it
 # requires no more extents than filesize/blocksize. Because the file is written
 # one byte past filesize it actually holds one more block than that, so the
-# bound requires the allocator to merge at least one adjacent CoW pair. raidz
-# spreads every rewritten record onto a different disk offset, so no two records
-# end up adjacent, the extent count reaches the full block total (one over the
-# bound), and the test fails -- while single-disk and multi-vdev stripe pools
-# get at least one lucky adjacency and pass. Probe with the same shape and
-# _notrun only where the allocator merges no CoW extents at all.
+# bound requires the allocator to merge at least one adjacent CoW pair.
+# Filesystems that merge CoW writes on purpose (an XFS CoW extent size hint,
+# delayed allocation) end far under the bound. ZFS allocates every rewritten
+# record on its own; two records land next to each other only by chance, on any
+# pool layout, so 302 passes or fails at random depending on the write order.
+# Probing for "at least one merge" was just as random. Probe with the test's
+# shape and _notrun unless at least an eighth of the blocks merge, which a
+# filesystem that merges by design clears easily and chance adjacency does not.
 # Usage: _require_cow_extents_within_blocks <dir-on-a-reflink-capable-mount>
 _require_cow_extents_within_blocks()
 {
@@ -3128,7 +3130,7 @@ _require_cow_extents_within_blocks()
 	local bs nr fsz ext i
 	mkdir -p "$dir" || return 0
 	bs=$(_get_block_size "$dir")
-	nr=64
+	nr=128
 	fsz=$((bs * nr))
 	$XFS_IO_PROG -f -c "pwrite -b $fsz 0 $((fsz + 1))" "$dir/a" >/dev/null 2>&1
 	_cp_reflink "$dir/a" "$dir/b" >/dev/null 2>&1
@@ -3138,8 +3140,8 @@ _require_cow_extents_within_blocks()
 	ext=$(_count_extents "$dir/b")
 	rm -rf "$dir"
 	[ -n "$ext" ] || return 0
-	[ "$ext" -le "$nr" ] || \
-		_notrun "filesystem does not merge any random copy-on-write extents"
+	[ "$ext" -le $((nr - nr / 8)) ] || \
+		_notrun "filesystem merges random copy-on-write extents only by chance ($ext extents for $((nr + 1)) blocks)"
 }
 
 _require_xfs_io_command()
