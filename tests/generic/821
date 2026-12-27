@@ -1,0 +1,55 @@
+#! /bin/bash
+# SPDX-License-Identifier: GPL-2.0
+#
+# FS QA Test 821
+#
+# Check that duperemove really deduplicates identical files: after it runs,
+# both files must still read back the same, and fiemap must report every
+# data extent of both files as shared.  generic/559-561 only check that the
+# data survives, so they pass even when duperemove skips every file.
+#
+. ./common/preamble
+_begin_fstest auto quick dedupe fiemap
+
+. ./common/filter
+. ./common/reflink
+. ./common/punch
+
+_require_scratch_duperemove
+_require_xfs_io_command "fiemap"
+
+_scratch_mkfs > $seqres.full 2>&1
+_scratch_mount >> $seqres.full 2>&1
+
+file1=$SCRATCH_MNT/file1
+file2=$SCRATCH_MNT/file2
+
+# Several megabytes of data that doesn't compress, in two plain copies.
+dd if=/dev/urandom of=$file1 bs=1M count=8 >> $seqres.full 2>&1
+cp --reflink=never $file1 $file2
+md5sum $file1 $file2 | _filter_scratch > $tmp.md5
+_scratch_cycle_mount
+
+# Before: nothing is shared.
+for f in $file1 $file2; do
+	$XFS_IO_PROG -c "fiemap -v" $f | _filter_fiemap_flags | grep -q shared && \
+		echo "$(basename $f) shared before duperemove"
+done
+
+$DUPEREMOVE_PROG -dr --dedupe-options=same $SCRATCH_MNT/ >> $seqres.full 2>&1
+_scratch_cycle_mount
+
+md5sum $file1 $file2 | _filter_scratch | diff -u $tmp.md5 - || \
+	echo "data changed by duperemove"
+
+# After: every data extent of both files is shared.
+for f in $file1 $file2; do
+	$XFS_IO_PROG -c "fiemap -v" $f > $tmp.map
+	cat $tmp.map >> $seqres.full
+	_filter_fiemap_flags < $tmp.map | grep -v hole | grep -v -q shared && \
+		echo "$(basename $f) has unshared extents after duperemove"
+done
+
+echo "Silence is golden"
+status=0
+exit
