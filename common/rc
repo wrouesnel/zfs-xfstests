@@ -3171,9 +3171,10 @@ _require_cow_extent_merge()
 # allocates every rewritten record on its own, and two records land next to
 # each other only by chance, so 302 passes or fails at random depending on the
 # write order and the pool's free space. No probe can tell the two apart
-# reliably (between runs of the same build, the merge count varies from none to
-# over an eighth of the blocks), so skip the test on ZFS. If ZFS gains a way to
-# cluster copy-on-write allocations, this should be revisited.
+# reliably (between runs of the same build, the merge count has varied from two
+# blocks to over an eighth of them, and an earlier build merged none at all),
+# so skip the test on ZFS. If ZFS gains a way to cluster copy-on-write
+# allocations, this should be revisited.
 # Usage: _require_cow_extents_within_blocks <dir-on-a-reflink-capable-mount>
 _require_cow_extents_within_blocks()
 {
