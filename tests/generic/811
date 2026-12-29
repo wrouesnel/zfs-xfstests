@@ -15,6 +15,10 @@ _require_scratch
 _require_xfs_io_command "pwrite" "-U"
 _require_xfs_io_command "pread" "-U"
 _require_xfs_io_command "mincore"
+# zfs buffered I/O goes through the ARC, not the page cache, which
+# holds file data only while it is mmapped.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs buffered I/O does not use the page cache"
 _exclude_scratch_mount_option "dax"
 
 _scratch_mkfs > $seqres.full 2>&1

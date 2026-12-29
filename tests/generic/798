@@ -10,6 +10,10 @@
 _begin_fstest auto quick
 
 _require_xfs_io_command "cachestat"
+# zfs buffered I/O goes through the ARC, not the page cache, which
+# holds file data only while it is mmapped.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs buffered I/O does not use the page cache"
 _require_scratch
 # Any mount option that writes data back synchronously should be rejected.
 # Or it will screw up the dirtied page reporting for buffered writes.
