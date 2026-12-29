@@ -1061,18 +1061,19 @@ _zfs_callerdev_release()
 }
 
 # _mount for zfs: a mount of a block device or image file becomes a mount
-# of the pool on it; anything else (a dataset, --bind, --move,
-# --make-*) goes to mount unchanged.
+# of the pool on it; anything else (a dataset, another -t type, --bind,
+# --move, --make-*) goes to mount unchanged.
 _zfs_mount()
 {
-	local args=("$@") opts=() pos=() i a src
+	local args=("$@") opts=() pos=() i a src type=zfs
 	for ((i = 0; i < ${#args[@]}; i++)); do
 		a=${args[$i]}
 		case "$a" in
 		--bind|--rbind|-B|-R|--move|-M|--make-*|-a|--all)
 			$MOUNT_PROG "$@"; return ;;
-		-t)	i=$((i + 1)) ;;
-		-t*|--types=*) ;;
+		-t)	i=$((i + 1)); type=${args[$i]} ;;
+		-t*)	type=${a#-t} ;;
+		--types=*) type=${a#--types=} ;;
 		-o)	i=$((i + 1))
 			a=$(echo "${args[$i]}" | tr ',' '\n' | grep -vx loop | paste -sd,)
 			[ -n "$a" ] && opts+=(-o "$a") ;;
@@ -1081,7 +1082,9 @@ _zfs_mount()
 		esac
 	done
 	src=${pos[0]}
-	if [ ${#pos[@]} -ne 2 ] || { [ ! -b "$src" ] && [ ! -f "$src" ]; }; then
+	# Another type is the caller's to get wrong: let mount fail on it.
+	if [ "$type" != zfs ] || [ ${#pos[@]} -ne 2 ] || \
+	   { [ ! -b "$src" ] && [ ! -f "$src" ]; }; then
 		$MOUNT_PROG "$@"
 		return
 	fi
