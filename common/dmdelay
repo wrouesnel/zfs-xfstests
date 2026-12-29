@@ -15,12 +15,20 @@ _init_delay()
 	DELAY_DEV=/dev/mapper/$DELAY_NAME
 	DELAY_TABLE="0 $BLK_DEV_SIZE delay $SCRATCH_DEV 0 0"
 	DELAY_TABLE_RDELAY="0 $BLK_DEV_SIZE delay $SCRATCH_DEV 0 10000 $SCRATCH_DEV 0 0"
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_delay_init
+		return
+	fi
 	_dmsetup_create $DELAY_NAME --table "$DELAY_TABLE" || \
 		_fatal "failed to create delay device"
 }
 
 _mount_delay()
 {
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_delay_mount
+		return
+	fi
 	_scratch_options mount
 	_mount -t $FSTYP `_common_dev_mount_options` $SCRATCH_OPTIONS \
 		$DELAY_DEV $SCRATCH_MNT
@@ -28,6 +36,10 @@ _mount_delay()
 
 _unmount_delay()
 {
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_delay_unmount
+		return
+	fi
 	_unmount $SCRATCH_MNT
 }
 
@@ -36,6 +48,9 @@ _cleanup_delay()
 	# If dmsetup load fails then we need to make sure to do resume here
 	# otherwise the umount will hang
 	$DMSETUP_PROG resume $DELAY_NAME > /dev/null 2>&1
+	if [ "$FSTYP" = "zfs" ]; then
+		_zfs_delay_cleanup
+	fi
 	_unmount $SCRATCH_MNT > /dev/null 2>&1
 	_dmsetup_remove $DELAY_NAME
 }

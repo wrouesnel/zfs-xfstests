@@ -396,6 +396,59 @@ _zfs_dmerror_cleanup()
 	unset DMERROR_DEV DMLINEAR_TABLE DMERROR_TABLE
 }
 
+# dm-delay.  Tests run _scratch_mkfs before _init_delay, so the scratch pool
+# sits on $SCRATCH_DEV and holds it open, and device-mapper can't claim it.
+# Rebuild the pool on the delay device, as _zfs_flakey_init does, and leave
+# it exported for _mount_delay.  _unmount_delay exports it again: the ARC
+# belongs to the pool, so a remount that kept the pool imported would read
+# from memory rather than from what reached the disk.
+_zfs_delay_init()
+{
+	_zfs_require_scratch_zpool_name
+	_zfs_destroy_scratch_pool
+	_dmsetup_create $DELAY_NAME --table "$DELAY_TABLE" || \
+		_fatal "failed to create delay device"
+	$ZPOOL_PROG create -f $ZFS_SCRATCH_MKFS_OPTS $MKFS_OPTIONS \
+		$SCRATCH_ZPOOL_NAME $DELAY_DEV $(_zfs_scratch_log_vdev) || \
+		_fatal "failed to create zpool on dm-delay device"
+	_zfs_set_default_recordsize
+	$ZPOOL_PROG export $SCRATCH_ZPOOL_NAME || \
+		_fatal "failed to export the zpool on the dm-delay device"
+}
+
+_zfs_delay_mount()
+{
+	_zfs_require_scratch_zpool_name
+	if ! $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG import -N -d $DELAY_DEV \
+			$([ -n "$(_zfs_scratch_log_vdev)" ] && echo "-d $SCRATCH_LOGDEV") \
+			$SCRATCH_ZPOOL_NAME || return 1
+	fi
+	_scratch_options mount
+	$MOUNT_PROG -t zfs $(_common_dev_mount_options) $SCRATCH_OPTIONS \
+		$SCRATCH_ZPOOL_NAME $SCRATCH_MNT
+}
+
+_zfs_delay_unmount()
+{
+	_zfs_require_scratch_zpool_name
+	_unmount $SCRATCH_MNT
+	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG export $SCRATCH_ZPOOL_NAME
+	fi
+}
+
+# Leave the pool exported rather than destroyed, so the check after the test
+# can still run zdb on it from $SCRATCH_DEV, as after dm-error.
+_zfs_delay_cleanup()
+{
+	_zfs_require_scratch_zpool_name
+	_unmount $SCRATCH_MNT >/dev/null 2>&1
+	if $ZPOOL_PROG list -H $SCRATCH_ZPOOL_NAME >/dev/null 2>&1; then
+		$ZPOOL_PROG export -f $SCRATCH_ZPOOL_NAME >/dev/null 2>&1
+	fi
+}
+
 # Import an exported scratch pool from $SCRATCH_DEV before mounting it, for
 # helpers that export it from under a device of their own and remove that
 # device (dm-error cleanup).

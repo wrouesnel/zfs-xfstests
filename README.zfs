@@ -47,8 +47,8 @@ helpers call them when FSTYP=zfs.
   * A test that cycles a mount to drop the cache exports and re-imports
     the pool, because the ARC belongs to the pool, not the dataset.
   * Shutdown is emulated with a dm-flakey power cut under the pool.
-  * dm-flakey, dm-error, dm-log-writes and dm-thin tests run with the
-    pool on the dm device.
+  * dm-flakey, dm-error, dm-delay, dm-log-writes and dm-thin tests run
+    with the pool on the dm device.
   * _mkfs_dev and _mount on a device the test supplies (a loop device,
     an image file, scsi_debug) create and import a pool on that device.
     Unmounting its last dataset exports the pool.
