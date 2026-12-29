@@ -40,6 +40,11 @@ _require_xfs_io_command "sync_range"
 _exclude_scratch_mount_option "data=journal"
 # With sync, the write below is written back before the device is suspended.
 _exclude_scratch_mount_option "sync"
+# On zfs the truncate doesn't wait for the writeback of the EOF block, even
+# with that writeback held up by the suspended device: it returns at once,
+# so there is no wait to kill it in.
+[ "$FSTYP" = "zfs" ] && \
+	_notrun "zfs truncate does not wait for the writeback of the EOF block"
 
 # Print the state of process $1, or nothing once it has been reaped.
 proc_state()
