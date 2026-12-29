@@ -1785,9 +1785,15 @@ _df_device()
 	_exit 1
     fi
 
+    # A zfs scratch filesystem is mounted from its pool, so df lists the
+    # pool rather than $SCRATCH_DEV.
+    local what=$1
+    [ "$FSTYP" = "zfs" ] && _zfs_is_scratch_dev "$what" && \
+	what=$(_zfs_scratch_mount_source)
+
     # Note that we use "==" here so awk doesn't try to interpret an NFS over
     # IPv6 server as a regular expression.
-    $DF_PROG 2>/dev/null | $AWK_PROG -v what=$1 '
+    $DF_PROG 2>/dev/null | $AWK_PROG -v what=$what '
         ($1==what) && (NF==1) {
             v=$1
             getline
